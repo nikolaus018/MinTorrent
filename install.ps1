@@ -4,9 +4,13 @@ $ErrorActionPreference = 'Stop'
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\MinTorrent"
 $targetExe = Join-Path $installDir "MinTorrent.exe"
 
-# 0. Make sure it isn't running, then publish straight into the install folder
+# 0. Make sure it isn't running, wipe the old program files (leftover runtime DLLs from a previous
+#    build confuse the .NET host), then publish a self-contained build so no .NET install is needed.
+#    User data lives in %LOCALAPPDATA%\MinTorrent, not here, so it is untouched.
 Get-Process MinTorrent -ErrorAction SilentlyContinue | Stop-Process -Force
-dotnet publish "$PSScriptRoot\MinTorrent.csproj" -c Release -o $installDir
+Start-Sleep -Milliseconds 500
+if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+dotnet publish "$PSScriptRoot\MinTorrent.csproj" -c Release --self-contained true -o $installDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 if (-not (Test-Path $targetExe)) { throw "Publish did not produce $targetExe" }
 
