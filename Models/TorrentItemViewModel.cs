@@ -24,6 +24,7 @@ public class TorrentItemViewModel : INotifyPropertyChanged
     private string _peersText = "0 / 0";
     private string _etaText = "—";
     private bool _isDownloadingOrSeeding;
+    private TorrentState? _lastBrushState;
 
     public TorrentManager Manager { get; }
     public string? MagnetUri { get; set; }
@@ -191,9 +192,10 @@ public class TorrentItemViewModel : INotifyPropertyChanged
 
     public void UpdateState()
     {
-        if (Manager.Torrent != null && string.IsNullOrEmpty(_name) || _name == "Retrieving metadata...")
+        // Swap the placeholder name for the real one once metadata arrives.
+        if (Manager.Torrent != null && (string.IsNullOrEmpty(_name) || _name == "Retrieving metadata..."))
         {
-            Name = Manager.Torrent?.Name ?? "Unnamed Torrent";
+            Name = string.IsNullOrEmpty(Manager.Torrent.Name) ? "Unnamed Torrent" : Manager.Torrent.Name;
         }
 
         double prog = Manager.Progress;
@@ -254,16 +256,21 @@ public class TorrentItemViewModel : INotifyPropertyChanged
             _ => state.ToString()
         };
 
-        StatusBrush = state switch
+        // Only swap the brush when the state actually changes (a new brush every tick re-renders every badge).
+        if (state != _lastBrushState)
         {
-            TorrentState.Downloading => new SolidColorBrush(Color.FromArgb(255, 16, 124, 65)), // Green
-            TorrentState.Seeding => new SolidColorBrush(Color.FromArgb(255, 0, 120, 215)),    // Blue
-            TorrentState.Paused => new SolidColorBrush(Color.FromArgb(255, 202, 80, 16)),    // Orange
-            TorrentState.Metadata => new SolidColorBrush(Color.FromArgb(255, 136, 23, 152)), // Purple
-            TorrentState.Hashing => new SolidColorBrush(Color.FromArgb(255, 0, 153, 188)),   // Cyan
-            TorrentState.Error => new SolidColorBrush(Color.FromArgb(255, 216, 59, 1)),      // Red
-            _ => new SolidColorBrush(Color.FromArgb(255, 128, 128, 128))                     // Gray
-        };
+            _lastBrushState = state;
+            StatusBrush = new SolidColorBrush(state switch
+            {
+                TorrentState.Downloading => Color.FromArgb(255, 16, 124, 65),  // Green
+                TorrentState.Seeding => Color.FromArgb(255, 0, 120, 215),      // Blue
+                TorrentState.Paused => Color.FromArgb(255, 202, 80, 16),       // Orange
+                TorrentState.Metadata => Color.FromArgb(255, 136, 23, 152),    // Purple
+                TorrentState.Hashing => Color.FromArgb(255, 0, 153, 188),      // Cyan
+                TorrentState.Error => Color.FromArgb(255, 216, 59, 1),         // Red
+                _ => Color.FromArgb(255, 128, 128, 128)                        // Gray
+            });
+        }
 
         IsDownloadingOrSeeding = state == TorrentState.Downloading || state == TorrentState.Seeding;
 

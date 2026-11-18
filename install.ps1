@@ -1,31 +1,36 @@
-$installDir = "C:\Users\admin\AppData\Local\Programs\MinTorrent"
+# Builds MinTorrent and installs it for the current user (no admin rights needed).
+$ErrorActionPreference = 'Stop'
+
+$installDir = Join-Path $env:LOCALAPPDATA "Programs\MinTorrent"
 $targetExe = Join-Path $installDir "MinTorrent.exe"
 
-# 1. Create Start Menu Shortcut
-$startMenuDir = [Environment]::GetFolderPath('Programs')
+# 0. Make sure it isn't running, then publish straight into the install folder
+Get-Process MinTorrent -ErrorAction SilentlyContinue | Stop-Process -Force
+dotnet publish "$PSScriptRoot\MinTorrent.csproj" -c Release -o $installDir
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
+if (-not (Test-Path $targetExe)) { throw "Publish did not produce $targetExe" }
+
 $wsh = New-Object -ComObject WScript.Shell
-$startShortcut = $wsh.CreateShortcut((Join-Path $startMenuDir "MinTorrent.lnk"))
-$startShortcut.TargetPath = $targetExe
-$startShortcut.WorkingDirectory = $installDir
-$startShortcut.Description = "Minimalistic WinUI 3 Torrent Client"
-$startShortcut.Save()
-Write-Host "Created Start Menu shortcut: $(Join-Path $startMenuDir 'MinTorrent.lnk')"
+function New-Shortcut($path) {
+    $s = $wsh.CreateShortcut($path)
+    $s.TargetPath = $targetExe
+    $s.WorkingDirectory = $installDir
+    $s.Description = "Minimalistic WinUI 3 Torrent Client"
+    $s.Save()
+    Write-Host "Created shortcut: $path"
+}
 
-# 2. Create Desktop Shortcut
-$desktopDir = [Environment]::GetFolderPath('Desktop')
-$desktopShortcut = $wsh.CreateShortcut((Join-Path $desktopDir "MinTorrent.lnk"))
-$desktopShortcut.TargetPath = $targetExe
-$desktopShortcut.WorkingDirectory = $installDir
-$desktopShortcut.Description = "Minimalistic WinUI 3 Torrent Client"
-$desktopShortcut.Save()
-Write-Host "Created Desktop shortcut: $(Join-Path $desktopDir 'MinTorrent.lnk')"
+# 1. Start Menu and Desktop shortcuts
+New-Shortcut (Join-Path ([Environment]::GetFolderPath('Programs')) "MinTorrent.lnk")
+New-Shortcut (Join-Path ([Environment]::GetFolderPath('Desktop')) "MinTorrent.lnk")
 
-# 3. Add to User PATH if not already present
+# 2. Add to User PATH if not already present
 $userPath = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::User)
-if ($userPath -notlike "*$installDir*") {
-    $newPath = "$userPath;$installDir"
-    [Environment]::SetEnvironmentVariable('Path', $newPath, [EnvironmentVariableTarget]::User)
+if (($userPath -split ';') -notcontains $installDir) {
+    [Environment]::SetEnvironmentVariable('Path', "$userPath;$installDir".TrimStart(';'), [EnvironmentVariableTarget]::User)
     Write-Host "Added MinTorrent to User PATH"
 } else {
     Write-Host "MinTorrent already in User PATH"
 }
+
+Write-Host "Installed to $installDir"

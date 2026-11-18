@@ -63,6 +63,11 @@
                        Width="200"
                        HorizontalAlignment="Left" />
 
+            <ToggleSwitch x:Name="DhtToggle"
+                          Header="Enable DHT (trackerless peer discovery)"
+                          OffContent="Disabled"
+                          OnContent="Enabled" />
+
             <ToggleSwitch x:Name="UpnpToggle"
                           Header="Enable UPnP / NAT-PMP (Port Forwarding)"
                           OffContent="Disabled"

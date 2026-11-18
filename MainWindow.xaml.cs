@@ -3,8 +3,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -19,6 +21,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly DispatcherTimer _updateTimer;
     private TorrentItemViewModel? _selectedTorrent;
+    private bool _shutdownComplete;
 
     public MainWindow()
     {
@@ -28,35 +31,44 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
 
-        // Center window with nice default dimensions
         var appWindow = WindowHelper.GetAppWindow(this);
         appWindow.Resize(new Windows.Graphics.SizeInt32(960, 640));
 
-        // Hook up data source
+        // Intercept close so the engine can stop cleanly and write fast-resume data before the process exits.
+        appWindow.Closing += AppWindow_Closing;
+
         TorrentListView.ItemsSource = TorrentEngineService.Instance.Torrents;
 
-        // UI Refresh Timer
-        _updateTimer = new DispatcherTimer
-        {
-            Interval = TimeSpan.FromMilliseconds(800)
-        };
+        _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
         _updateTimer.Tick += UpdateTimer_Tick;
 
-        // Window closing handler
-        this.Closed += MainWindow_Closed;
-
-        // Initialize selector bar
         DetailsSelectorBar.SelectedItem = FilesTabItem;
 
-        // Initialize engine async
         _ = InitializeEngineAsync();
     }
 
     private async Task InitializeEngineAsync()
     {
-        await TorrentEngineService.Instance.InitializeAsync();
+        try
+        {
+            await TorrentEngineService.Instance.InitializeAsync();
+        }
+        catch (Exception ex)
+        {
+            await WhenLoadedAsync();
+            await ShowErrorDialogAsync("Problem starting the torrent engine", ex.Message);
+        }
         UpdateUiState();
         _updateTimer.Start();
+    }
+
+    // ContentDialogs need a XamlRoot, which isn't available until the content has loaded.
+    private Task WhenLoadedAsync()
+    {
+        if (Content.XamlRoot != null) return Task.CompletedTask;
+        var tcs = new TaskCompletionSource();
+        ((FrameworkElement)Content).Loaded += (_, _) => tcs.TrySetResult();
+        return tcs.Task;
     }
 
     private void UpdateTimer_Tick(object? sender, object e)
@@ -67,23 +79,20 @@ public sealed partial class MainWindow : Window
 
     private void UpdateUiState()
     {
-        var torrents = TorrentEngineService.Instance.Torrents;
+        var engine = TorrentEngineService.Instance;
+        var torrents = engine.Torrents;
         bool hasTorrents = torrents.Count > 0;
 
         EmptyStatePanel.Visibility = hasTorrents ? Visibility.Collapsed : Visibility.Visible;
         TorrentContentGrid.Visibility = hasTorrents ? Visibility.Visible : Visibility.Collapsed;
 
-        // Global download and upload speeds
-        long downRate = TorrentEngineService.Instance.TotalDownloadRate;
-        long upRate = TorrentEngineService.Instance.TotalUploadRate;
-        GlobalDownloadSpeedText.Text = $"↓ {FormatHelper.FormatSpeed(downRate)}";
-        GlobalUploadSpeedText.Text = $"↑ {FormatHelper.FormatSpeed(upRate)}";
+        GlobalDownloadSpeedText.Text = $"↓ {FormatHelper.FormatSpeed(engine.TotalDownloadRate)}";
+        GlobalUploadSpeedText.Text = $"↑ {FormatHelper.FormatSpeed(engine.TotalUploadRate)}";
 
-        // Count summary
         int activeCount = torrents.Count(t => t.IsDownloadingOrSeeding);
         ActiveTorrentsCountText.Text = $"{activeCount} active / {torrents.Count} total";
+        DhtStatusText.Text = engine.DhtStatusText;
 
-        // If selected torrent exists, update details
         if (_selectedTorrent != null)
         {
             UpdateDetailsPanel(_selectedTorrent);
@@ -142,17 +151,14 @@ public sealed partial class MainWindow : Window
             PrimaryButtonText = "Download",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = this.Content.XamlRoot
+            XamlRoot = Content.XamlRoot
         };
+        // Validate before the dialog closes so the error InfoBar is actually visible.
+        dialog.PrimaryButtonClick += (_, args) => args.Cancel = !dialogContent.Validate();
 
         var result = await dialog.ShowAsync();
         if (result == ContentDialogResult.Primary)
         {
-            if (!dialogContent.Validate())
-            {
-                return;
-            }
-
             try
             {
                 await TorrentEngineService.Instance.AddMagnetAsync(dialogContent.MagnetUri, dialogContent.SavePath);
@@ -169,7 +175,7 @@ public sealed partial class MainWindow : Window
     {
         if (TorrentListView.SelectedItem is TorrentItemViewModel item)
         {
-            await TorrentEngineService.Instance.StartAsync(item);
+            await RunGuardedAsync(() => TorrentEngineService.Instance.StartAsync(item));
         }
     }
 
@@ -177,7 +183,7 @@ public sealed partial class MainWindow : Window
     {
         if (TorrentListView.SelectedItem is TorrentItemViewModel item)
         {
-            await TorrentEngineService.Instance.PauseAsync(item);
+            await RunGuardedAsync(() => TorrentEngineService.Instance.PauseAsync(item));
         }
     }
 
@@ -207,13 +213,20 @@ public sealed partial class MainWindow : Window
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = this.Content.XamlRoot
+            XamlRoot = Content.XamlRoot
         };
 
         var result = await dialog.ShowAsync();
         if (result == ContentDialogResult.Primary)
         {
-            dialogContent.SaveSettings();
+            try
+            {
+                await dialogContent.SaveSettingsAsync();
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorDialogAsync("Some settings could not be applied", ex.Message);
+            }
         }
     }
 
@@ -224,105 +237,82 @@ public sealed partial class MainWindow : Window
         {
             FilesListView.ItemsSource = _selectedTorrent.Files;
             UpdateDetailsPanel(_selectedTorrent);
+            DetailsPanel.Visibility = Visibility.Visible;
             DetailsRow.Height = new GridLength(220);
+        }
+        else
+        {
+            FilesListView.ItemsSource = null;
+            DetailsPanel.Visibility = Visibility.Collapsed;
+            DetailsRow.Height = new GridLength(0);
+        }
+    }
+
+    // Right-click should act on the row under the cursor, not whatever happened to be selected.
+    private void TorrentListView_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is TorrentItemViewModel item)
+        {
+            TorrentListView.SelectedItem = item;
         }
     }
 
     private void DetailsSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
-        if (sender.SelectedItem == FilesTabItem)
-        {
-            FilesListView.Visibility = Visibility.Visible;
-            GeneralInfoPanel.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            FilesListView.Visibility = Visibility.Collapsed;
-            GeneralInfoPanel.Visibility = Visibility.Visible;
-        }
+        bool files = sender.SelectedItem == FilesTabItem;
+        FilesListView.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
+        GeneralInfoPanel.Visibility = files ? Visibility.Collapsed : Visibility.Visible;
     }
 
     #region Context Menu Handlers
 
-    private TorrentItemViewModel? GetSelectedOrContextTorrent(object sender)
-    {
-        if (sender is FrameworkElement fe && fe.DataContext is TorrentItemViewModel item)
-        {
-            return item;
-        }
-        return TorrentListView.SelectedItem as TorrentItemViewModel;
-    }
+    private TorrentItemViewModel? GetSelectedTorrent() => TorrentListView.SelectedItem as TorrentItemViewModel;
 
     private async void ContextResume_Click(object sender, RoutedEventArgs e)
     {
-        var item = GetSelectedOrContextTorrent(sender);
-        if (item != null)
-        {
-            await TorrentEngineService.Instance.StartAsync(item);
-        }
+        if (GetSelectedTorrent() is { } item)
+            await RunGuardedAsync(() => TorrentEngineService.Instance.StartAsync(item));
     }
 
     private async void ContextPause_Click(object sender, RoutedEventArgs e)
     {
-        var item = GetSelectedOrContextTorrent(sender);
-        if (item != null)
-        {
-            await TorrentEngineService.Instance.PauseAsync(item);
-        }
+        if (GetSelectedTorrent() is { } item)
+            await RunGuardedAsync(() => TorrentEngineService.Instance.PauseAsync(item));
     }
 
     private void ContextOpenFolder_Click(object sender, RoutedEventArgs e)
     {
-        var item = GetSelectedOrContextTorrent(sender);
-        if (item != null)
-        {
+        if (GetSelectedTorrent() is { } item)
             OpenContainingFolder(item);
-        }
     }
 
     private void ContextCopyMagnet_Click(object sender, RoutedEventArgs e)
     {
-        var item = GetSelectedOrContextTorrent(sender);
-        if (item != null)
+        if (GetSelectedTorrent() is { } item)
         {
             string? magnet = item.MagnetUri ?? item.Manager.MagnetLink?.ToV1String();
             if (!string.IsNullOrEmpty(magnet))
-            {
-                var package = new DataPackage();
-                package.SetText(magnet);
-                Clipboard.SetContent(package);
-            }
+                CopyToClipboard(magnet);
         }
     }
 
     private void ContextCopyHash_Click(object sender, RoutedEventArgs e)
     {
-        var item = GetSelectedOrContextTorrent(sender);
-        if (item != null && !string.IsNullOrEmpty(item.InfoHash))
-        {
-            var package = new DataPackage();
-            package.SetText(item.InfoHash);
-            Clipboard.SetContent(package);
-        }
+        if (GetSelectedTorrent() is { } item && !string.IsNullOrEmpty(item.InfoHash))
+            CopyToClipboard(item.InfoHash);
     }
 
     private async void ContextRemove_Click(object sender, RoutedEventArgs e)
     {
-        var item = GetSelectedOrContextTorrent(sender);
-        if (item != null)
-        {
+        if (GetSelectedTorrent() is { } item)
             await PromptRemoveTorrentAsync(item);
-        }
     }
 
     private async void ContextRemoveWithData_Click(object sender, RoutedEventArgs e)
     {
-        var item = GetSelectedOrContextTorrent(sender);
-        if (item != null)
-        {
-            await TorrentEngineService.Instance.RemoveAsync(item, deleteFiles: true);
-            UpdateUiState();
-        }
+        // Deleting data from disk always gets a confirmation.
+        if (GetSelectedTorrent() is { } item)
+            await PromptRemoveTorrentAsync(item, deleteFilesByDefault: true);
     }
 
     #endregion
@@ -345,30 +335,36 @@ public sealed partial class MainWindow : Window
 
     private async void Grid_Drop(object sender, DragEventArgs e)
     {
-        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+
+        var items = await e.DataView.GetStorageItemsAsync();
+        foreach (var item in items)
         {
-            var items = await e.DataView.GetStorageItemsAsync();
-            foreach (var item in items)
+            if (item is StorageFile file && file.FileType.Equals(".torrent", StringComparison.OrdinalIgnoreCase))
             {
-                if (item is StorageFile file && file.FileType.Equals(".torrent", StringComparison.OrdinalIgnoreCase))
+                try
                 {
-                    try
-                    {
-                        await TorrentEngineService.Instance.AddTorrentFileAsync(file.Path);
-                    }
-                    catch (Exception ex)
-                    {
-                        await ShowErrorDialogAsync("Error adding torrent", ex.Message);
-                    }
+                    await TorrentEngineService.Instance.AddTorrentFileAsync(file.Path);
+                }
+                catch (Exception ex)
+                {
+                    await ShowErrorDialogAsync($"Error adding {file.Name}", ex.Message);
                 }
             }
-            UpdateUiState();
         }
+        UpdateUiState();
     }
 
     #endregion
 
     #region Helpers
+
+    private static void CopyToClipboard(string text)
+    {
+        var package = new DataPackage();
+        package.SetText(text);
+        Clipboard.SetContent(package);
+    }
 
     private void OpenContainingFolder(TorrentItemViewModel item)
     {
@@ -377,11 +373,7 @@ public sealed partial class MainWindow : Window
             var path = item.SaveDirectory;
             if (Directory.Exists(path))
             {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = path,
-                    UseShellExecute = true
-                });
+                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
             }
         }
         catch (Exception ex)
@@ -390,12 +382,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task PromptRemoveTorrentAsync(TorrentItemViewModel item)
+    private async Task PromptRemoveTorrentAsync(TorrentItemViewModel item, bool deleteFilesByDefault = false)
     {
         var checkContent = new CheckBox
         {
             Content = "Also delete downloaded files from disk",
-            IsChecked = false
+            IsChecked = deleteFilesByDefault
         };
 
         var dialog = new ContentDialog
@@ -413,15 +405,27 @@ public sealed partial class MainWindow : Window
             PrimaryButtonText = "Remove",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
-            XamlRoot = this.Content.XamlRoot
+            XamlRoot = Content.XamlRoot
         };
 
         var result = await dialog.ShowAsync();
         if (result == ContentDialogResult.Primary)
         {
             bool deleteData = checkContent.IsChecked ?? false;
-            await TorrentEngineService.Instance.RemoveAsync(item, deleteData);
+            await RunGuardedAsync(() => TorrentEngineService.Instance.RemoveAsync(item, deleteData));
             UpdateUiState();
+        }
+    }
+
+    private async Task RunGuardedAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorDialogAsync("Something went wrong", ex.Message);
         }
     }
 
@@ -432,15 +436,37 @@ public sealed partial class MainWindow : Window
             Title = title,
             Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
             CloseButtonText = "OK",
-            XamlRoot = this.Content.XamlRoot
+            XamlRoot = Content.XamlRoot
         };
-        await dialog.ShowAsync();
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        catch (Exception)
+        {
+            // Another dialog is already open; WinUI allows only one at a time.
+            Debug.WriteLine($"{title}: {message}");
+        }
     }
 
-    private async void MainWindow_Closed(object sender, WindowEventArgs args)
+    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        if (_shutdownComplete) return;
+
+        args.Cancel = true;
+        sender.Hide();
         _updateTimer.Stop();
-        await TorrentEngineService.Instance.ShutdownAsync();
+        try
+        {
+            // Give the engine time to announce "stopped" and save resume data, but don't hang on dead trackers.
+            await Task.WhenAny(TorrentEngineService.Instance.ShutdownAsync(), Task.Delay(TimeSpan.FromSeconds(10)));
+        }
+        catch
+        {
+            // Closing anyway.
+        }
+        _shutdownComplete = true;
+        Close();
     }
 
     #endregion

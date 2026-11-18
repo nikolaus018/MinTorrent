@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Storage.Pickers;
@@ -25,6 +26,7 @@ public sealed partial class SettingsDialogContent : UserControl
         MaxDownloadNumberBox.Value = settings.MaxDownloadSpeedKb;
         MaxUploadNumberBox.Value = settings.MaxUploadSpeedKb;
         PortNumberBox.Value = settings.ListenPort;
+        DhtToggle.IsOn = settings.EnableDht;
         UpnpToggle.IsOn = settings.EnableUpnp;
         LpdToggle.IsOn = settings.EnableLocalPeerDiscovery;
     }
@@ -45,17 +47,18 @@ public sealed partial class SettingsDialogContent : UserControl
         }
     }
 
-    public void SaveSettings()
+    public async Task SaveSettingsAsync()
     {
         var settings = SettingsService.Instance.Current;
         settings.DefaultDownloadPath = DefaultPathTextBox.Text.Trim();
         settings.MaxDownloadSpeedKb = double.IsNaN(MaxDownloadNumberBox.Value) ? 0 : (int)MaxDownloadNumberBox.Value;
         settings.MaxUploadSpeedKb = double.IsNaN(MaxUploadNumberBox.Value) ? 0 : (int)MaxUploadNumberBox.Value;
         settings.ListenPort = double.IsNaN(PortNumberBox.Value) ? 55123 : (int)PortNumberBox.Value;
+        settings.EnableDht = DhtToggle.IsOn;
         settings.EnableUpnp = UpnpToggle.IsOn;
         settings.EnableLocalPeerDiscovery = LpdToggle.IsOn;
 
         SettingsService.Instance.Save();
-        TorrentEngineService.Instance.ApplySettings();
+        await TorrentEngineService.Instance.ApplySettingsAsync();
     }
 }
