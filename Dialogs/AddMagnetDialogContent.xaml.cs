@@ -1,0 +1,66 @@
+using System;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Storage.Pickers;
+using MinTorrent.Helpers;
+using MinTorrent.Services;
+
+namespace MinTorrent.Dialogs;
+
+public sealed partial class AddMagnetDialogContent : UserControl
+{
+    private readonly Window _parentWindow;
+
+    public string MagnetUri => MagnetTextBox.Text.Trim();
+    public string SavePath => SavePathTextBox.Text.Trim();
+
+    public AddMagnetDialogContent(Window parentWindow)
+    {
+        InitializeComponent();
+        _parentWindow = parentWindow;
+        SavePathTextBox.Text = SettingsService.Instance.Current.DefaultDownloadPath;
+    }
+
+    private async void BrowseButton_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new FolderPicker
+        {
+            SuggestedStartLocation = PickerLocationId.Downloads
+        };
+        picker.FileTypeFilter.Add("*");
+        WindowHelper.InitializePickerWithWindow(picker, _parentWindow);
+
+        var folder = await picker.PickSingleFolderAsync();
+        if (folder != null)
+        {
+            SavePathTextBox.Text = folder.Path;
+        }
+    }
+
+    public bool Validate()
+    {
+        if (string.IsNullOrWhiteSpace(MagnetUri))
+        {
+            ErrorInfoBar.Message = "Please enter a magnet link.";
+            ErrorInfoBar.IsOpen = true;
+            return false;
+        }
+
+        if (!MagnetUri.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
+        {
+            ErrorInfoBar.Message = "The URI must begin with 'magnet:?'.";
+            ErrorInfoBar.IsOpen = true;
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(SavePath))
+        {
+            ErrorInfoBar.Message = "Please specify a save location.";
+            ErrorInfoBar.IsOpen = true;
+            return false;
+        }
+
+        ErrorInfoBar.IsOpen = false;
+        return true;
+    }
+}
