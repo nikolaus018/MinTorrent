@@ -53,9 +53,26 @@ public sealed partial class AddMagnetDialogContent : UserControl
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(SavePath))
+        if (string.IsNullOrWhiteSpace(SavePath) || !System.IO.Path.IsPathFullyQualified(SavePath))
         {
-            ErrorInfoBar.Message = "Please specify a save location.";
+            ErrorInfoBar.Message = @"Enter a full folder path, like C:\Users\you\Downloads.";
+            ErrorInfoBar.IsOpen = true;
+            return false;
+        }
+
+        try
+        {
+            var magnet = MonoTorrent.MagnetLink.Parse(MagnetUri);
+            if (TorrentEngineService.Instance.Contains(magnet.InfoHashes))
+            {
+                ErrorInfoBar.Message = "This torrent is already in your list.";
+                ErrorInfoBar.IsOpen = true;
+                return false;
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorInfoBar.Message = $"That magnet link isn't valid: {ex.Message}";
             ErrorInfoBar.IsOpen = true;
             return false;
         }

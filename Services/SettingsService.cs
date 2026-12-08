@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MinTorrent.Models;
 
 namespace MinTorrent.Services;
@@ -9,6 +10,12 @@ public class SettingsService
 {
     private static readonly Lazy<SettingsService> _instance = new(() => new SettingsService());
     public static SettingsService Instance => _instance.Value;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
 
     private readonly string _settingsFilePath;
     public AppSettings Current { get; private set; }
@@ -24,48 +31,45 @@ public class SettingsService
         Current = Load();
     }
 
+    public static string DefaultDownloadsFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
     public AppSettings Load()
     {
+        AppSettings? loaded = null;
         try
         {
             if (File.Exists(_settingsFilePath))
-            {
-                var json = File.ReadAllText(_settingsFilePath);
-                var loaded = JsonSerializer.Deserialize<AppSettings>(json);
-                if (loaded != null)
-                {
-                    if (string.IsNullOrWhiteSpace(loaded.DefaultDownloadPath) || !Directory.Exists(loaded.DefaultDownloadPath))
-                    {
-                        var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-                        loaded.DefaultDownloadPath = Directory.Exists(downloads) ? downloads : Path.GetTempPath();
-                    }
-                    return loaded;
-                }
-            }
+                loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_settingsFilePath), JsonOptions);
         }
         catch
         {
-            // Fallback to default
+            // A corrupt file must not be silently overwritten: keep it so the torrent list can be recovered by hand.
+            try { File.Copy(_settingsFilePath, _settingsFilePath + ".corrupt", overwrite: true); } catch { }
         }
 
-        var defaults = new AppSettings();
-        if (!Directory.Exists(defaults.DefaultDownloadPath))
-        {
-            defaults.DefaultDownloadPath = Path.GetTempPath();
-        }
-        return defaults;
+        var settings = loaded ?? new AppSettings();
+        settings.Sanitize();
+
+        // Never fall back to %TEMP%: Storage Sense and cleanup tools delete files there.
+        if (string.IsNullOrWhiteSpace(settings.DefaultDownloadPath) || !Path.IsPathFullyQualified(settings.DefaultDownloadPath))
+            settings.DefaultDownloadPath = DefaultDownloadsFolder;
+        return settings;
     }
 
     public void Save()
     {
         try
         {
-            var json = JsonSerializer.Serialize(Current, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(_settingsFilePath, json);
+            var json = JsonSerializer.Serialize(Current, JsonOptions);
+            // Write then swap, so a crash mid-write can't leave a half-written file that loses every torrent.
+            var tmp = _settingsFilePath + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, _settingsFilePath, overwrite: true);
         }
-        catch
+        catch (Exception ex)
         {
-            // Best effort
+            System.Diagnostics.Debug.WriteLine($"Saving settings failed: {ex.Message}");
         }
     }
 }

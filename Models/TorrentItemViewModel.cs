@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -24,7 +26,9 @@ public class TorrentItemViewModel : INotifyPropertyChanged
     private string _peersText = "0 / 0";
     private string _etaText = "—";
     private bool _isDownloadingOrSeeding;
-    private TorrentState? _lastBrushState;
+    private string? _lastBrushKey;
+    private string _errorText = string.Empty;
+    private bool _isQueued;
 
     public TorrentManager Manager { get; }
     public string? MagnetUri { get; set; }
@@ -33,8 +37,20 @@ public class TorrentItemViewModel : INotifyPropertyChanged
     public string InfoHash { get; }
 
     public ObservableCollection<TorrentFileItem> Files { get; } = new();
-    public ObservableCollection<PeerItem> Peers { get; } = new();
-    public ObservableCollection<string> Trackers { get; } = new();
+
+    /// <summary>What the user asked for (Resume vs Pause). The queue decides whether it actually runs right now.</summary>
+    public bool WantsToRun { get; set; }
+    /// <summary>Bypasses the download queue.</summary>
+    public bool ForceStart { get; set; }
+    /// <summary>When the download first dropped below the stall threshold; null while it's going fast enough.</summary>
+    public DateTime? SlowSince { get; set; }
+    public HashSet<string> SkippedPaths { get; } = new(StringComparer.Ordinal);
+    public bool PrioritiesApplied { get; set; }
+    /// <summary>Public trackers this app added, so they can be taken off again if the torrent turns out private.</summary>
+    public List<Uri> AddedTrackers { get; } = new();
+
+    /// <summary>True once everything the user wants from this torrent is on disk.</summary>
+    public bool IsDownloadDone => Manager.Complete || (Manager.HasMetadata && SkippedPaths.Count > 0 && Manager.PartialProgress >= 99.999);
 
     public TorrentItemViewModel(TorrentManager manager, string saveDir, string? magnetUri = null, string? torrentFilePath = null)
     {
@@ -190,6 +206,34 @@ public class TorrentItemViewModel : INotifyPropertyChanged
         }
     }
 
+    public bool IsQueued
+    {
+        get => _isQueued;
+        set
+        {
+            if (_isQueued != value)
+            {
+                _isQueued = value;
+                OnPropertyChanged();
+                UpdateState();
+            }
+        }
+    }
+
+    /// <summary>The engine's error, shown in the details panel and the badge tooltip instead of inside the badge.</summary>
+    public string ErrorText
+    {
+        get => _errorText;
+        private set
+        {
+            if (_errorText != value)
+            {
+                _errorText = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
     public void UpdateState()
     {
         // Swap the placeholder name for the real one once metadata arrives.
@@ -198,11 +242,19 @@ public class TorrentItemViewModel : INotifyPropertyChanged
             Name = string.IsNullOrEmpty(Manager.Torrent.Name) ? "Unnamed Torrent" : Manager.Torrent.Name;
         }
 
-        double prog = Manager.Progress;
+        // With skipped files, progress and size mean "of what you asked for", not of the whole torrent.
+        bool partial = SkippedPaths.Count > 0 && Manager.HasMetadata;
+        double prog = partial ? Manager.PartialProgress : Manager.Progress;
         Progress = prog;
         FormattedProgress = $"{prog:F1}%";
 
-        long totalBytes = Manager.Torrent?.Size ?? 0;
+        long totalBytes = 0;
+        if (Manager.HasMetadata)
+        {
+            totalBytes = partial
+                ? Manager.Files.Where(f => f.Priority != MonoTorrent.Priority.DoNotDownload).Sum(f => f.Length)
+                : Manager.Torrent?.Size ?? 0;
+        }
         long bytesDownloaded = Manager.Monitor.DataBytesReceived;
         if (totalBytes > 0)
         {
@@ -223,72 +275,68 @@ public class TorrentItemViewModel : INotifyPropertyChanged
         int seeds = Manager.Peers.Seeds;
         PeersText = $"{connectedPeers} peers ({seeds} seeds)";
 
+        EtaText = "—";
         if (downRate > 0 && totalBytes > 0 && prog < 100)
         {
             long remainingBytes = totalBytes - (long)(totalBytes * (prog / 100.0));
             if (remainingBytes > 0)
-            {
-                long seconds = remainingBytes / downRate;
-                EtaText = FormatHelper.FormatEta(TimeSpan.FromSeconds(seconds));
-            }
-            else
-            {
-                EtaText = "—";
-            }
-        }
-        else
-        {
-            EtaText = "—";
+                EtaText = FormatHelper.FormatEta(TimeSpan.FromSeconds(remainingBytes / downRate));
         }
 
         var state = Manager.State;
-        StateText = state switch
+        bool queued = IsQueued && state is TorrentState.Stopped or TorrentState.Stopping;
+        ErrorText = state == TorrentState.Error ? Manager.Error?.Exception?.Message ?? "Unknown error" : string.Empty;
+        StateText = queued ? "Queued" : state switch
         {
+            TorrentState.Downloading when IsDownloadDone => "Done",
             TorrentState.Downloading => "Downloading",
             TorrentState.Seeding => "Seeding",
             TorrentState.Paused => "Paused",
             TorrentState.Stopped => "Stopped",
             TorrentState.Starting => "Starting",
             TorrentState.Stopping => "Stopping",
-            TorrentState.Hashing => "Hashing...",
-            TorrentState.Metadata => "Downloading Metadata...",
-            TorrentState.Error => "Error: " + (Manager.Error?.Exception?.Message ?? "Unknown error"),
+            TorrentState.Hashing => "Checking",
+            TorrentState.Metadata => "Fetching info",
+            TorrentState.Error => "Error",
             _ => state.ToString()
         };
 
-        // Only swap the brush when the state actually changes (a new brush every tick re-renders every badge).
-        if (state != _lastBrushState)
+        // Only swap the brush when the label changes (a new brush every tick re-renders every badge).
+        // All colors keep white 11px text at WCAG AA contrast (4.5:1) or better.
+        if (StateText != _lastBrushKey)
         {
-            _lastBrushState = state;
-            StatusBrush = new SolidColorBrush(state switch
+            _lastBrushKey = StateText;
+            StatusBrush = new SolidColorBrush(queued ? Color.FromArgb(255, 92, 92, 140) : state switch
             {
                 TorrentState.Downloading => Color.FromArgb(255, 16, 124, 65),  // Green
-                TorrentState.Seeding => Color.FromArgb(255, 0, 120, 215),      // Blue
-                TorrentState.Paused => Color.FromArgb(255, 202, 80, 16),       // Orange
+                TorrentState.Seeding => Color.FromArgb(255, 0, 99, 177),       // Blue
+                TorrentState.Paused => Color.FromArgb(255, 176, 70, 14),       // Orange
                 TorrentState.Metadata => Color.FromArgb(255, 136, 23, 152),    // Purple
-                TorrentState.Hashing => Color.FromArgb(255, 0, 153, 188),      // Cyan
-                TorrentState.Error => Color.FromArgb(255, 216, 59, 1),         // Red
-                _ => Color.FromArgb(255, 128, 128, 128)                        // Gray
+                TorrentState.Hashing => Color.FromArgb(255, 0, 110, 140),      // Teal
+                TorrentState.Error => Color.FromArgb(255, 196, 43, 28),        // Red
+                _ => Color.FromArgb(255, 96, 96, 96)                           // Gray
             });
         }
 
         IsDownloadingOrSeeding = state == TorrentState.Downloading || state == TorrentState.Seeding;
 
         // Populate Files once metadata is available
-        if (Manager.Files != null && Manager.Files.Count > 0 && Files.Count != Manager.Files.Count)
+        if (Manager.HasMetadata && Manager.Files.Count > 0 && Files.Count != Manager.Files.Count)
         {
             Files.Clear();
             foreach (var f in Manager.Files)
             {
                 Files.Add(new TorrentFileItem
                 {
+                    File = f,
                     Path = f.Path,
                     Length = f.Length,
+                    IsIncluded = !SkippedPaths.Contains(f.Path),
                     Progress = f.BitField?.PercentComplete ?? 0
                 });
             }
         }
-        else if (Manager.Files != null && Files.Count == Manager.Files.Count)
+        else if (Manager.HasMetadata && Files.Count == Manager.Files.Count)
         {
             for (int i = 0; i < Files.Count; i++)
             {

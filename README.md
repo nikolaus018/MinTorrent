@@ -25,6 +25,17 @@ A modern, sleek, and lightweight BitTorrent client for Windows 10/11 built with 
 - **Persistent State & Fast Resume**:
   - Fast-resume data is automatically cached in `%LOCALAPPDATA%\MinTorrent\Cache`.
   - Application settings and ongoing torrents are remembered across restarts in `%LOCALAPPDATA%\MinTorrent\settings.json`.
+- **Speed check (one-click tuning)**:
+  - Checks this PC and connection: line speed (built-in speed test against speed.cloudflare.com), network adapter and link speed, VPN, metered network, Windows Firewall rules, router port forwarding (UPnP / NAT-PMP), listening port, download drive (SSD / HDD / network, free space) and RAM.
+  - Scores how well MinTorrent is set up for them, explains each finding, and fixes it with one click per item or **Optimize automatically** for all of them (the firewall fix asks for admin rights).
+  - Sizes upload limit (about 80% of measured upload), connection counts, upload slots, queue length and disk cache to the measured line and hardware.
+- **Speed features**:
+  - Download queue: only N downloads run at once so each gets real bandwidth. Downloads that stay slow for a minute stop holding a slot. Right-click > Force start skips the queue.
+  - Extra public trackers (from ngosang/trackerslist) added to public torrents. Never to private ones.
+  - Tunable connection limits, connection attempts, upload slots, write/read disk cache, open-file limit, protocol encryption and Peer Exchange.
+  - Untick files in the Files tab to skip them (remembered across restarts).
+  - Keeps the PC awake while downloading.
+  - Drop a magnet link (text) onto the window to add it.
 - **Configurable Settings**:
   - Set default download location.
   - Bandwidth rate limits (max download and upload speed in KB/s).

@@ -1,9 +1,12 @@
 using System;
+using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Storage.Pickers;
 using MinTorrent.Helpers;
+using MinTorrent.Models;
 using MinTorrent.Services;
 
 namespace MinTorrent.Dialogs;
@@ -21,14 +24,27 @@ public sealed partial class SettingsDialogContent : UserControl
 
     private void LoadCurrentSettings()
     {
-        var settings = SettingsService.Instance.Current;
-        DefaultPathTextBox.Text = settings.DefaultDownloadPath;
-        MaxDownloadNumberBox.Value = settings.MaxDownloadSpeedKb;
-        MaxUploadNumberBox.Value = settings.MaxUploadSpeedKb;
-        PortNumberBox.Value = settings.ListenPort;
-        DhtToggle.IsOn = settings.EnableDht;
-        UpnpToggle.IsOn = settings.EnableUpnp;
-        LpdToggle.IsOn = settings.EnableLocalPeerDiscovery;
+        var s = SettingsService.Instance.Current;
+        DefaultPathTextBox.Text = s.DefaultDownloadPath;
+        MaxActiveNumberBox.Value = s.MaxActiveDownloads;
+        KeepAwakeToggle.IsOn = s.PreventSleepWhileDownloading;
+        MaxDownloadNumberBox.Value = s.MaxDownloadSpeedKb;
+        MaxUploadNumberBox.Value = s.MaxUploadSpeedKb;
+        MaxConnectionsNumberBox.Value = s.MaxConnections;
+        PerTorrentNumberBox.Value = s.MaxConnectionsPerTorrent;
+        HalfOpenNumberBox.Value = s.MaxHalfOpenConnections;
+        UploadSlotsNumberBox.Value = s.UploadSlotsPerTorrent;
+        DiskCacheNumberBox.Value = s.DiskCacheMb;
+        OpenFilesNumberBox.Value = s.MaxOpenFiles;
+        CacheReadsToggle.IsOn = s.CacheReads;
+        PortNumberBox.Value = s.ListenPort;
+        EncryptionComboBox.SelectedItem = EncryptionComboBox.Items.Cast<ComboBoxItem>()
+            .FirstOrDefault(i => (string)i.Tag == s.Encryption.ToString()) ?? EncryptionComboBox.Items[0];
+        UpnpToggle.IsOn = s.EnableUpnp;
+        DhtToggle.IsOn = s.EnableDht;
+        PexToggle.IsOn = s.EnablePeerExchange;
+        LpdToggle.IsOn = s.EnableLocalPeerDiscovery;
+        PublicTrackersToggle.IsOn = s.AddPublicTrackers;
     }
 
     private async void BrowseButton_Click(object sender, RoutedEventArgs e)
@@ -47,18 +63,54 @@ public sealed partial class SettingsDialogContent : UserControl
         }
     }
 
+    /// <summary>Called before the dialog closes; returning false keeps it open with the error visible.</summary>
+    public bool Validate()
+    {
+        var path = DefaultPathTextBox.Text.Trim();
+        string? error = null;
+        if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path))
+            error = "The save location must be a full folder path, like C:\\Users\\you\\Downloads.";
+        else
+        {
+            try { Directory.CreateDirectory(path); }
+            catch (Exception ex) { error = $"Can't use that folder: {ex.Message}"; }
+        }
+
+        ErrorInfoBar.Message = error ?? "";
+        ErrorInfoBar.IsOpen = error != null;
+        return error == null;
+    }
+
+    private static int Read(NumberBox box, int fallback) =>
+        double.IsNaN(box.Value) ? fallback : (int)Math.Clamp(Math.Round(box.Value), box.Minimum, box.Maximum);
+
     public async Task SaveSettingsAsync()
     {
-        var settings = SettingsService.Instance.Current;
-        settings.DefaultDownloadPath = DefaultPathTextBox.Text.Trim();
-        settings.MaxDownloadSpeedKb = double.IsNaN(MaxDownloadNumberBox.Value) ? 0 : (int)MaxDownloadNumberBox.Value;
-        settings.MaxUploadSpeedKb = double.IsNaN(MaxUploadNumberBox.Value) ? 0 : (int)MaxUploadNumberBox.Value;
-        settings.ListenPort = double.IsNaN(PortNumberBox.Value) ? 55123 : (int)PortNumberBox.Value;
-        settings.EnableDht = DhtToggle.IsOn;
-        settings.EnableUpnp = UpnpToggle.IsOn;
-        settings.EnableLocalPeerDiscovery = LpdToggle.IsOn;
+        var s = SettingsService.Instance.Current;
+        s.DefaultDownloadPath = DefaultPathTextBox.Text.Trim();
+        s.MaxActiveDownloads = Read(MaxActiveNumberBox, 0);
+        s.PreventSleepWhileDownloading = KeepAwakeToggle.IsOn;
+        s.MaxDownloadSpeedKb = Read(MaxDownloadNumberBox, 0);
+        s.MaxUploadSpeedKb = Read(MaxUploadNumberBox, 0);
+        s.MaxConnections = Read(MaxConnectionsNumberBox, s.MaxConnections);
+        s.MaxConnectionsPerTorrent = Read(PerTorrentNumberBox, s.MaxConnectionsPerTorrent);
+        s.MaxHalfOpenConnections = Read(HalfOpenNumberBox, s.MaxHalfOpenConnections);
+        s.UploadSlotsPerTorrent = Read(UploadSlotsNumberBox, s.UploadSlotsPerTorrent);
+        s.DiskCacheMb = Read(DiskCacheNumberBox, s.DiskCacheMb);
+        s.MaxOpenFiles = Read(OpenFilesNumberBox, s.MaxOpenFiles);
+        s.CacheReads = CacheReadsToggle.IsOn;
+        s.ListenPort = Read(PortNumberBox, 55123);
+        if (EncryptionComboBox.SelectedItem is ComboBoxItem { Tag: string tag } && Enum.TryParse<EncryptionPreference>(tag, out var enc))
+            s.Encryption = enc;
+        s.EnableUpnp = UpnpToggle.IsOn;
+        s.EnableDht = DhtToggle.IsOn;
+        s.EnablePeerExchange = PexToggle.IsOn;
+        s.EnableLocalPeerDiscovery = LpdToggle.IsOn;
+        s.AddPublicTrackers = PublicTrackersToggle.IsOn;
+        s.Sanitize();
 
-        SettingsService.Instance.Save();
+        // Apply first: if the engine rejects something, the old file stays on disk instead of a broken one.
         await TorrentEngineService.Instance.ApplySettingsAsync();
+        SettingsService.Instance.Save();
     }
 }

@@ -4,17 +4,20 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Width="480">
 
-    <StackPanel Spacing="20">
-        <!-- Downloads section -->
+    <StackPanel Spacing="24">
+        <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   Text="Speed check sets the speed-related values below for your PC and connection automatically." />
+
+        <!-- Downloads -->
         <StackPanel Spacing="8">
             <TextBlock Text="Downloads" Style="{StaticResource SubtitleTextBlockStyle}" />
-            <TextBlock Text="Default Save Location" Style="{StaticResource BodyStrongTextBlockStyle}" />
+            <TextBlock Text="Default save location" Style="{StaticResource BodyStrongTextBlockStyle}" />
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="DefaultPathTextBox" Grid.Column="0" />
+                <TextBox x:Name="DefaultPathTextBox" Grid.Column="0" AutomationProperties.Name="Default save location" />
                 <Button x:Name="BrowseButton" Grid.Column="1" Click="BrowseButton_Click">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE838;" FontSize="14" />
@@ -22,11 +25,31 @@
                     </StackPanel>
                 </Button>
             </Grid>
+            <NumberBox x:Name="MaxActiveNumberBox" Header="Downloads at once (0 = no limit)" Minimum="0" Maximum="100"
+                       SpinButtonPlacementMode="Compact" Width="240" HorizontalAlignment="Left" />
+            <TextBlock FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       Text="Extra downloads wait in a queue so each running one gets more bandwidth. A download that stays slow for a minute stops holding a place. Right-click > Force start skips the queue." />
+            <ToggleSwitch x:Name="KeepAwakeToggle" Header="Keep the PC awake while downloading" OffContent="Off" OnContent="On" />
         </StackPanel>
 
-        <!-- Bandwidth Limits -->
+        <!-- Bandwidth -->
         <StackPanel Spacing="12">
-            <TextBlock Text="Speed Limits" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <TextBlock Text="Speed limits" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <NumberBox x:Name="MaxDownloadNumberBox" Header="Max download (KB/s)" PlaceholderText="0 = Unlimited"
+                           Minimum="0" Maximum="2000000" SpinButtonPlacementMode="Compact" Grid.Column="0" />
+                <NumberBox x:Name="MaxUploadNumberBox" Header="Max upload (KB/s)" PlaceholderText="0 = Unlimited"
+                           Minimum="0" Maximum="2000000" SpinButtonPlacementMode="Compact" Grid.Column="1" />
+            </Grid>
+        </StackPanel>
+
+        <!-- Connections -->
+        <StackPanel Spacing="12">
+            <TextBlock Text="Connections" Style="{StaticResource SubtitleTextBlockStyle}" />
             <Grid ColumnSpacing="16" RowSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -34,49 +57,52 @@
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-
-                <NumberBox x:Name="MaxDownloadNumberBox"
-                           Header="Max Download (KB/s)"
-                           PlaceholderText="0 = Unlimited"
-                           Minimum="0"
-                           SpinButtonPlacementMode="Inline"
-                           Grid.Column="0" Grid.Row="0" />
-
-                <NumberBox x:Name="MaxUploadNumberBox"
-                           Header="Max Upload (KB/s)"
-                           PlaceholderText="0 = Unlimited"
-                           Minimum="0"
-                           SpinButtonPlacementMode="Inline"
-                           Grid.Column="1" Grid.Row="0" />
+                <NumberBox x:Name="MaxConnectionsNumberBox" Header="Total connections" Minimum="10" Maximum="5000"
+                           SpinButtonPlacementMode="Compact" />
+                <NumberBox x:Name="PerTorrentNumberBox" Header="Connections per torrent" Minimum="5" Maximum="2000"
+                           SpinButtonPlacementMode="Compact" Grid.Column="1" />
+                <NumberBox x:Name="HalfOpenNumberBox" Header="Simultaneous connection attempts" Minimum="1" Maximum="500"
+                           SpinButtonPlacementMode="Compact" Grid.Row="1" />
+                <NumberBox x:Name="UploadSlotsNumberBox" Header="Upload slots per torrent" Minimum="0" Maximum="200"
+                           SpinButtonPlacementMode="Compact" Grid.Row="1" Grid.Column="1" />
             </Grid>
         </StackPanel>
 
-        <!-- Network / Connection -->
+        <!-- Disk -->
         <StackPanel Spacing="12">
-            <TextBlock Text="Network &amp; Connectivity" Style="{StaticResource SubtitleTextBlockStyle}" />
-            <NumberBox x:Name="PortNumberBox"
-                       Header="Listening Port"
-                       Minimum="1024"
-                       Maximum="65535"
-                       SpinButtonPlacementMode="Inline"
-                       Width="200"
-                       HorizontalAlignment="Left" />
-
-            <ToggleSwitch x:Name="DhtToggle"
-                          Header="Enable DHT (trackerless peer discovery)"
-                          OffContent="Disabled"
-                          OnContent="Enabled" />
-
-            <ToggleSwitch x:Name="UpnpToggle"
-                          Header="Enable UPnP / NAT-PMP (Port Forwarding)"
-                          OffContent="Disabled"
-                          OnContent="Enabled" />
-
-            <ToggleSwitch x:Name="LpdToggle"
-                          Header="Enable Local Peer Discovery (LPD)"
-                          OffContent="Disabled"
-                          OnContent="Enabled" />
+            <TextBlock Text="Disk" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <NumberBox x:Name="DiskCacheNumberBox" Header="Write cache (MB)" Minimum="0" Maximum="1024"
+                           SpinButtonPlacementMode="Compact" />
+                <NumberBox x:Name="OpenFilesNumberBox" Header="Max open files" Minimum="16" Maximum="8192"
+                           SpinButtonPlacementMode="Compact" Grid.Column="1" />
+            </Grid>
+            <ToggleSwitch x:Name="CacheReadsToggle" Header="Also cache reads (faster seeding, uses more memory)" OffContent="Off" OnContent="On" />
         </StackPanel>
+
+        <!-- Network -->
+        <StackPanel Spacing="12">
+            <TextBlock Text="Network" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <NumberBox x:Name="PortNumberBox" Header="Listening port" Minimum="1024" Maximum="65535"
+                       SpinButtonPlacementMode="Compact" Width="200" HorizontalAlignment="Left" />
+            <ComboBox x:Name="EncryptionComboBox" Header="Protocol encryption" Width="320">
+                <ComboBoxItem Content="Prefer encrypted, allow plain (recommended)" Tag="PreferEncrypted" />
+                <ComboBoxItem Content="Encrypted peers only (fewer peers)" Tag="RequireEncrypted" />
+                <ComboBoxItem Content="Prefer plain, allow encrypted" Tag="PreferPlain" />
+            </ComboBox>
+            <ToggleSwitch x:Name="UpnpToggle" Header="Open the port on my router (UPnP / NAT-PMP)" OffContent="Off" OnContent="On" />
+            <ToggleSwitch x:Name="DhtToggle" Header="DHT (find peers without trackers)" OffContent="Off" OnContent="On" />
+            <ToggleSwitch x:Name="PexToggle" Header="Peer Exchange (peers share peers)" OffContent="Off" OnContent="On" />
+            <ToggleSwitch x:Name="LpdToggle" Header="Local Peer Discovery (peers on your network)" OffContent="Off" OnContent="On" />
+            <ToggleSwitch x:Name="PublicTrackersToggle" Header="Add public trackers to public torrents" OffContent="Off" OnContent="On" />
+        </StackPanel>
+
+        <InfoBar x:Name="ErrorInfoBar" IsOpen="False" Severity="Error" IsClosable="False" />
     </StackPanel>
 </UserControl>

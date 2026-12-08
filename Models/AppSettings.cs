@@ -10,11 +10,26 @@ public class SavedTorrentEntry
     public string? TorrentFilePath { get; set; }
     public string SaveDirectory { get; set; } = string.Empty;
     public bool WasRunning { get; set; } = true;
+
+    /// <summary>Paths (relative to the torrent) the user chose not to download. MonoTorrent does not persist priorities itself.</summary>
+    public List<string> SkippedFiles { get; set; } = new();
+}
+
+public enum EncryptionPreference
+{
+    /// <summary>Try encrypted first, fall back to plain text: the most peers, and harder for ISPs to throttle.</summary>
+    PreferEncrypted,
+    /// <summary>Only encrypted peers. Fewer peers, so usually slower.</summary>
+    RequireEncrypted,
+    /// <summary>Try plain text first, fall back to encrypted.</summary>
+    PreferPlain,
 }
 
 public class AppSettings
 {
-    public string DefaultDownloadPath { get; set; } = 
+    public const int MaxRateKb = 2_000_000; // ~2 GB/s; keeps KB * 1024 inside int, which MonoTorrent requires
+
+    public string DefaultDownloadPath { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 
     public int MaxDownloadSpeedKb { get; set; } = 0; // 0 = unlimited
@@ -25,5 +40,51 @@ public class AppSettings
     public bool EnableUpnp { get; set; } = true;
     public bool EnableLocalPeerDiscovery { get; set; } = true;
 
+    // ---- Speed tuning (defaults are MonoTorrent's own, so an untuned install behaves as before) ----
+    public int MaxConnections { get; set; } = 150;
+    public int MaxHalfOpenConnections { get; set; } = 8;
+    public int MaxConnectionsPerTorrent { get; set; } = 60;
+    public int UploadSlotsPerTorrent { get; set; } = 8;
+    public int DiskCacheMb { get; set; } = 5;
+    public bool CacheReads { get; set; } = false;
+    public int MaxOpenFiles { get; set; } = 196;
+    public EncryptionPreference Encryption { get; set; } = EncryptionPreference.PreferEncrypted;
+    public bool EnablePeerExchange { get; set; } = true;
+
+    /// <summary>Downloads beyond this many wait in a queue, so bandwidth isn't split thin. 0 = no limit.</summary>
+    public int MaxActiveDownloads { get; set; } = 0;
+    /// <summary>Downloads slower than this for a minute stop holding a queue slot.</summary>
+    public int StalledThresholdKb { get; set; } = 5;
+
+    public bool AddPublicTrackers { get; set; } = false;
+    public List<string> PublicTrackers { get; set; } = new();
+    public DateTime? PublicTrackersUpdatedUtc { get; set; }
+
+    public bool PreventSleepWhileDownloading { get; set; } = false;
+
+    // ---- Last speed check ----
+    public double? MeasuredDownloadMbps { get; set; }
+    public double? MeasuredUploadMbps { get; set; }
+    public DateTime? LastOptimizedUtc { get; set; }
+
     public List<SavedTorrentEntry> SavedTorrents { get; set; } = new();
+
+    /// <summary>Clamps every value into a range MonoTorrent accepts, so a bad settings.json can't stop the engine from starting.</summary>
+    public void Sanitize()
+    {
+        MaxDownloadSpeedKb = Math.Clamp(MaxDownloadSpeedKb, 0, MaxRateKb);
+        MaxUploadSpeedKb = Math.Clamp(MaxUploadSpeedKb, 0, MaxRateKb);
+        if (ListenPort is < 1 or > 65535) ListenPort = 55123;
+        MaxConnections = Math.Clamp(MaxConnections, 10, 5000);
+        MaxHalfOpenConnections = Math.Clamp(MaxHalfOpenConnections, 1, 500);
+        MaxConnectionsPerTorrent = Math.Clamp(MaxConnectionsPerTorrent, 5, 2000);
+        UploadSlotsPerTorrent = Math.Clamp(UploadSlotsPerTorrent, 0, 200);
+        DiskCacheMb = Math.Clamp(DiskCacheMb, 0, 1024);
+        MaxOpenFiles = Math.Clamp(MaxOpenFiles, 16, 8192);
+        MaxActiveDownloads = Math.Clamp(MaxActiveDownloads, 0, 100);
+        StalledThresholdKb = Math.Clamp(StalledThresholdKb, 0, 10_000);
+        PublicTrackers ??= new();
+        SavedTorrents ??= new();
+        foreach (var s in SavedTorrents) s.SkippedFiles ??= new();
+    }
 }

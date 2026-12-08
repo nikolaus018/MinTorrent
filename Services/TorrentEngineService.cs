@@ -4,10 +4,13 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using MonoTorrent;
 using MonoTorrent.Client;
+using MonoTorrent.Connections;
+using MonoTorrent.PieceWriter;
 using MinTorrent.Models;
 
 namespace MinTorrent.Services;
@@ -17,14 +20,23 @@ public class TorrentEngineService
     private static readonly Lazy<TorrentEngineService> _instance = new(() => new TorrentEngineService());
     public static TorrentEngineService Instance => _instance.Value;
 
+    private static readonly TimeSpan StallGrace = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+
     private ClientEngine? _engine;
     private readonly string _cacheDirectory;
     private readonly string _torrentsDirectory;
     private DispatcherQueue? _uiQueue;
     private bool _isInitialized;
+    private bool _ticking;
+    private bool _keepingAwake;
+
+    // Saved torrents that failed to load this session. Kept so the next save doesn't silently drop them.
+    private readonly List<SavedTorrentEntry> _unrestored = new();
 
     public ObservableCollection<TorrentItemViewModel> Torrents { get; } = new();
 
+    public ClientEngine? Engine => _engine;
     public long TotalDownloadRate => _engine?.TotalDownloadRate ?? 0;
     public long TotalUploadRate => _engine?.TotalUploadRate ?? 0;
 
@@ -57,6 +69,7 @@ public class TorrentEngineService
         _uiQueue = DispatcherQueue.GetForCurrentThread();
 
         var settings = SettingsService.Instance.Current;
+        settings.Sanitize();
         _engine = new ClientEngine(BuildSettings(new EngineSettingsBuilder
         {
             CacheDirectory = _cacheDirectory,
@@ -70,30 +83,55 @@ public class TorrentEngineService
         {
             try
             {
+                TorrentItemViewModel? vm = null;
                 if (!string.IsNullOrWhiteSpace(saved.TorrentFilePath) && File.Exists(saved.TorrentFilePath))
-                    await AddTorrentFileInternalAsync(saved.TorrentFilePath, saved.SaveDirectory, saved.WasRunning);
+                    vm = await AddTorrentFileInternalAsync(saved.TorrentFilePath, saved.SaveDirectory);
                 else if (!string.IsNullOrWhiteSpace(saved.MagnetUri))
-                    await AddMagnetInternalAsync(saved.MagnetUri, saved.SaveDirectory, saved.WasRunning);
+                    vm = await AddMagnetInternalAsync(saved.MagnetUri, saved.SaveDirectory);
+
+                if (vm == null)
+                {
+                    _unrestored.Add(saved);
+                    failures.Add($"{Path.GetFileName(saved.TorrentFilePath) ?? "torrent"}: its .torrent file is missing");
+                    continue;
+                }
+                vm.WantsToRun = saved.WasRunning;
+                foreach (var p in saved.SkippedFiles) vm.SkippedPaths.Add(p);
             }
             catch (Exception ex)
             {
+                _unrestored.Add(saved);
                 failures.Add(ex.Message);
             }
         }
 
         _isInitialized = true;
+        SaveState();
+        await TickAsync();
         if (failures.Count > 0)
-            throw new AggregateException($"{failures.Count} saved torrent(s) could not be restored: {string.Join("; ", failures)}");
+            throw new AggregateException($"{failures.Count} saved torrent(s) could not be restored and were kept for next time: {string.Join("; ", failures)}");
     }
 
     private static EngineSettings BuildSettings(EngineSettingsBuilder builder, AppSettings settings)
     {
+        settings.Sanitize();
         builder.AllowPortForwarding = settings.EnableUpnp;
         builder.AllowLocalPeerDiscovery = settings.EnableLocalPeerDiscovery;
-        builder.MaximumDownloadRate = Math.Max(0, settings.MaxDownloadSpeedKb) * 1024;
-        builder.MaximumUploadRate = Math.Max(0, settings.MaxUploadSpeedKb) * 1024;
+        builder.MaximumDownloadRate = settings.MaxDownloadSpeedKb * 1024;
+        builder.MaximumUploadRate = settings.MaxUploadSpeedKb * 1024;
+        builder.MaximumConnections = settings.MaxConnections;
+        builder.MaximumHalfOpenConnections = settings.MaxHalfOpenConnections;
+        builder.MaximumOpenFiles = settings.MaxOpenFiles;
+        builder.DiskCacheBytes = settings.DiskCacheMb * 1024 * 1024;
+        builder.DiskCachePolicy = settings.CacheReads ? CachePolicy.ReadsAndWrites : CachePolicy.WritesOnly;
+        builder.AllowedEncryption = settings.Encryption switch
+        {
+            EncryptionPreference.RequireEncrypted => new List<EncryptionType> { EncryptionType.RC4Header, EncryptionType.RC4Full },
+            EncryptionPreference.PreferPlain => new List<EncryptionType> { EncryptionType.PlainText, EncryptionType.RC4Header, EncryptionType.RC4Full },
+            _ => new List<EncryptionType> { EncryptionType.RC4Header, EncryptionType.RC4Full, EncryptionType.PlainText },
+        };
 
-        int port = settings.ListenPort is > 0 and <= 65535 ? settings.ListenPort : 55123;
+        int port = settings.ListenPort;
         builder.ListenEndPoints = new Dictionary<string, IPEndPoint>
         {
             { "ipv4", new IPEndPoint(IPAddress.Any, port) },
@@ -103,11 +141,23 @@ public class TorrentEngineService
         return builder.ToSettings();
     }
 
+    private static TorrentSettings BuildTorrentSettings(AppSettings settings, TorrentSettings? current = null)
+    {
+        var b = current == null ? new TorrentSettingsBuilder() : new TorrentSettingsBuilder(current);
+        b.MaximumConnections = settings.MaxConnectionsPerTorrent;
+        b.UploadSlots = settings.UploadSlotsPerTorrent;
+        b.AllowPeerExchange = settings.EnablePeerExchange;
+        b.AllowDht = settings.EnableDht;
+        return b.ToSettings();
+    }
+
     public async Task<TorrentItemViewModel> AddMagnetAsync(string magnetUri, string? saveDir = null)
     {
         var dir = ResolveSaveDir(saveDir);
-        var vm = await AddMagnetInternalAsync(magnetUri, dir, autoStart: true);
+        var vm = await AddMagnetInternalAsync(magnetUri, dir);
+        vm.WantsToRun = true;
         SaveState();
+        await TickAsync();
         return vm;
     }
 
@@ -121,65 +171,68 @@ public class TorrentEngineService
         if (!string.Equals(Path.GetFullPath(filePath), storedPath, StringComparison.OrdinalIgnoreCase))
             File.Copy(filePath, storedPath, overwrite: true);
 
-        var vm = await AddTorrentFileInternalAsync(storedPath, dir, autoStart: true);
+        var vm = await AddTorrentFileInternalAsync(storedPath, dir);
+        vm.WantsToRun = true;
         SaveState();
+        await TickAsync();
         return vm;
     }
 
     private static string ResolveSaveDir(string? saveDir)
     {
-        var dir = string.IsNullOrWhiteSpace(saveDir) ? SettingsService.Instance.Current.DefaultDownloadPath : saveDir;
+        var dir = string.IsNullOrWhiteSpace(saveDir) ? SettingsService.Instance.Current.DefaultDownloadPath : saveDir.Trim();
+        // A relative path would resolve against the install folder, which install.ps1 wipes on every update.
+        if (!Path.IsPathFullyQualified(dir))
+            throw new ArgumentException($"'{dir}' is not a full folder path (for example C:\\Downloads).");
         Directory.CreateDirectory(dir);
         return dir;
     }
 
-    private async Task<TorrentItemViewModel> AddMagnetInternalAsync(string magnetUri, string saveDir, bool autoStart)
+    private async Task<TorrentItemViewModel> AddMagnetInternalAsync(string magnetUri, string saveDir)
     {
         if (_engine == null) throw new InvalidOperationException("Torrent engine not initialized");
 
         var magnet = MagnetLink.Parse(magnetUri);
         var existing = FindExisting(magnet.InfoHashes);
-        if (existing != null)
-        {
-            if (autoStart) await StartAsync(existing);
-            return existing;
-        }
+        if (existing != null) return existing;
 
-        var manager = await _engine.AddAsync(magnet, saveDir);
-        // View models own XAML brushes and raise bound PropertyChanged, so they live on the UI thread.
-        TorrentItemViewModel vm = null!;
-        await RunOnUiAsync(() =>
-        {
-            vm = new TorrentItemViewModel(manager, saveDir, magnetUri: magnetUri);
-            Torrents.Add(vm);
-        });
+        var settings = SettingsService.Instance.Current;
+        var manager = await _engine.AddAsync(magnet, saveDir, BuildTorrentSettings(settings));
+        var vm = await CreateViewModelAsync(manager, saveDir, magnetUri, null);
 
-        if (autoStart) await manager.StartAsync();
+        // Private torrents are almost always shared as .torrent files; if this one turns out private once
+        // metadata arrives, TickAsync takes the extra trackers back off.
+        if (settings.AddPublicTrackers)
+            await AddPublicTrackersAsync(vm);
         return vm;
     }
 
-    private async Task<TorrentItemViewModel> AddTorrentFileInternalAsync(string filePath, string saveDir, bool autoStart)
+    private async Task<TorrentItemViewModel> AddTorrentFileInternalAsync(string filePath, string saveDir)
     {
         if (_engine == null) throw new InvalidOperationException("Torrent engine not initialized");
 
         var torrent = await Torrent.LoadAsync(filePath);
         var existing = FindExisting(torrent.InfoHashes);
-        if (existing != null)
-        {
-            if (autoStart) await StartAsync(existing);
-            return existing;
-        }
+        if (existing != null) return existing;
 
-        var manager = await _engine.AddAsync(torrent, saveDir);
+        var settings = SettingsService.Instance.Current;
+        var manager = await _engine.AddAsync(torrent, saveDir, BuildTorrentSettings(settings));
+        var vm = await CreateViewModelAsync(manager, saveDir, null, filePath);
+
+        if (settings.AddPublicTrackers && !torrent.IsPrivate)
+            await AddPublicTrackersAsync(vm);
+        return vm;
+    }
+
+    private async Task<TorrentItemViewModel> CreateViewModelAsync(TorrentManager manager, string saveDir, string? magnet, string? file)
+    {
         // View models own XAML brushes and raise bound PropertyChanged, so they live on the UI thread.
         TorrentItemViewModel vm = null!;
         await RunOnUiAsync(() =>
         {
-            vm = new TorrentItemViewModel(manager, saveDir, torrentFilePath: filePath);
+            vm = new TorrentItemViewModel(manager, saveDir, magnetUri: magnet, torrentFilePath: file);
             Torrents.Add(vm);
         });
-
-        if (autoStart) await manager.StartAsync();
         return vm;
     }
 
@@ -189,34 +242,71 @@ public class TorrentEngineService
         return Torrents.FirstOrDefault(t => t.InfoHash.Equals(hex, StringComparison.OrdinalIgnoreCase));
     }
 
-    public async Task StartAsync(TorrentItemViewModel item)
+    public bool Contains(InfoHashes hashes) => FindExisting(hashes) != null;
+
+    private static IEnumerable<Uri> KnownTrackerUris(TorrentManager manager) =>
+        manager.TrackerManager.Tiers.SelectMany(t => t.Trackers).Select(t => t.Uri);
+
+    private static async Task AddPublicTrackersAsync(TorrentItemViewModel vm)
     {
-        var state = item.Manager.State;
-        if (state is TorrentState.Stopped or TorrentState.Paused or TorrentState.Error)
+        var settings = SettingsService.Instance.Current;
+        var list = settings.PublicTrackers.Count > 0 ? settings.PublicTrackers : PublicTrackerService.BuiltIn.ToList();
+        var known = new HashSet<Uri>(KnownTrackerUris(vm.Manager));
+        foreach (var url in list)
         {
-            await item.Manager.StartAsync();
-            await RunOnUiAsync(item.UpdateState);
-            SaveState();
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || known.Contains(uri)) continue;
+            try
+            {
+                await vm.Manager.TrackerManager.AddTrackerAsync(uri);
+                vm.AddedTrackers.Add(uri);
+            }
+            catch
+            {
+                // Unsupported scheme or a malformed tracker: skip it.
+            }
         }
+    }
+
+    private static async Task RemoveAddedTrackersAsync(TorrentItemViewModel vm)
+    {
+        var added = vm.AddedTrackers.ToHashSet();
+        foreach (var tracker in vm.Manager.TrackerManager.Tiers.SelectMany(t => t.Trackers).Where(t => added.Contains(t.Uri)).ToList())
+        {
+            try { await vm.Manager.TrackerManager.RemoveTrackerAsync(tracker); } catch { }
+        }
+        vm.AddedTrackers.Clear();
+    }
+
+    // ---- User actions ----
+
+    public async Task StartAsync(TorrentItemViewModel item, bool force = false)
+    {
+        item.WantsToRun = true;
+        item.ForceStart = force;
+        SaveState();
+        await TickAsync();
     }
 
     public async Task PauseAsync(TorrentItemViewModel item)
     {
-        var state = item.Manager.State;
-        if (state is TorrentState.Downloading or TorrentState.Seeding or TorrentState.Metadata)
-        {
+        item.WantsToRun = false;
+        item.ForceStart = false;
+        item.IsQueued = false;
+        if (item.Manager.State is TorrentState.Downloading or TorrentState.Seeding or TorrentState.Metadata)
             await item.Manager.PauseAsync();
-            await RunOnUiAsync(item.UpdateState);
-            SaveState();
-        }
+        else if (item.Manager.State is TorrentState.Hashing or TorrentState.Starting)
+            await item.Manager.StopAsync(StopTimeout);
+        await RunOnUiAsync(item.UpdateState);
+        SaveState();
     }
 
     public async Task RemoveAsync(TorrentItemViewModel item, bool deleteFiles)
     {
-        if (_engine == null) return;
+        if (_engine == null || !Torrents.Contains(item)) return;
 
+        item.WantsToRun = false;
         if (item.Manager.State != TorrentState.Stopped)
-            await item.Manager.StopAsync();
+            await item.Manager.StopAsync(StopTimeout);
 
         var mode = deleteFiles ? RemoveMode.CacheDataAndDownloadedData : RemoveMode.CacheDataOnly;
         await _engine.RemoveAsync(item.Manager, mode);
@@ -232,30 +322,197 @@ public class TorrentEngineService
         SaveState();
     }
 
-    public void UpdateAll()
+    public async Task SetFileIncludedAsync(TorrentItemViewModel vm, TorrentFileItem file, bool include)
     {
-        foreach (var t in Torrents)
-            t.UpdateState();
+        if (file.File == null) return;
+        await vm.Manager.SetFilePriorityAsync(file.File, include ? Priority.Normal : Priority.DoNotDownload);
+        if (include) vm.SkippedPaths.Remove(file.Path); else vm.SkippedPaths.Add(file.Path);
+        file.IsIncluded = include;
+        SaveState();
     }
+
+    // ---- Periodic work: refresh view models, run the queue, keep the PC awake ----
+
+    /// <summary>Called by the UI timer. Must run on the UI thread.</summary>
+    public async Task TickAsync()
+    {
+        if (_ticking || _engine == null || !_isInitialized) return;
+        _ticking = true;
+        try
+        {
+            var now = DateTime.UtcNow;
+            var settings = SettingsService.Instance.Current;
+            long stallBytes = settings.StalledThresholdKb * 1024L;
+
+            foreach (var vm in Torrents.ToList())
+            {
+                vm.UpdateState();
+
+                if (vm.Manager.State == TorrentState.Downloading && stallBytes > 0 && vm.Manager.Monitor.DownloadRate < stallBytes)
+                    vm.SlowSince ??= now;
+                else
+                    vm.SlowSince = null;
+
+                if (vm.Manager.HasMetadata)
+                {
+                    if (vm.AddedTrackers.Count > 0 && vm.Manager.Torrent?.IsPrivate == true)
+                        await RemoveAddedTrackersAsync(vm);
+                    if (!vm.PrioritiesApplied)
+                        await ApplySkippedFilesAsync(vm);
+                }
+            }
+
+            await RunQueueAsync(settings, now);
+            UpdateKeepAwake(settings);
+        }
+        finally
+        {
+            _ticking = false;
+        }
+    }
+
+    private static async Task ApplySkippedFilesAsync(TorrentItemViewModel vm)
+    {
+        vm.PrioritiesApplied = true;
+        if (vm.SkippedPaths.Count == 0) return;
+        foreach (var f in vm.Manager.Files)
+        {
+            if (vm.SkippedPaths.Contains(f.Path))
+            {
+                try { await vm.Manager.SetFilePriorityAsync(f, Priority.DoNotDownload); } catch { }
+            }
+        }
+        vm.UpdateState();
+    }
+
+    private async Task RunQueueAsync(AppSettings settings, DateTime now)
+    {
+        int slots = settings.MaxActiveDownloads == 0 ? int.MaxValue : settings.MaxActiveDownloads;
+
+        foreach (var vm in Torrents.ToList())
+        {
+            var state = vm.Manager.State;
+            if (!vm.WantsToRun || state is TorrentState.Error or TorrentState.Stopping)
+            {
+                vm.IsQueued = false;
+                continue;
+            }
+
+            bool running = state is TorrentState.Downloading or TorrentState.Metadata or TorrentState.Hashing
+                or TorrentState.Starting or TorrentState.Seeding;
+
+            // Finished (or every wanted file finished): seeding is never queued.
+            if (vm.IsDownloadDone || vm.ForceStart)
+            {
+                vm.IsQueued = false;
+                if (!running) await TryAsync(vm.Manager.StartAsync);
+                continue;
+            }
+
+            // A download that has crawled along for a minute doesn't hold a slot, so the next one can use the bandwidth.
+            bool stalled = vm.SlowSince is { } since && now - since > StallGrace;
+            if (running && stalled)
+            {
+                vm.IsQueued = false;
+                continue;
+            }
+
+            if (slots > 0)
+            {
+                slots--;
+                vm.IsQueued = false;
+                if (!running) await TryAsync(vm.Manager.StartAsync);
+            }
+            else
+            {
+                vm.IsQueued = true;
+                if (running) await TryAsync(() => vm.Manager.StopAsync(StopTimeout));
+            }
+        }
+    }
+
+    private static async Task TryAsync(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Queue action failed: {ex.Message}"); }
+    }
+
+    [Flags]
+    private enum ExecutionState : uint { SystemRequired = 0x1, Continuous = 0x80000000 }
+
+    [DllImport("kernel32.dll")]
+    private static extern ExecutionState SetThreadExecutionState(ExecutionState flags);
+
+    private void UpdateKeepAwake(AppSettings settings)
+    {
+        bool busy = settings.PreventSleepWhileDownloading && Torrents.Any(t =>
+            t.Manager.State is TorrentState.Downloading or TorrentState.Metadata or TorrentState.Hashing);
+        if (busy == _keepingAwake) return;
+        _keepingAwake = busy;
+        SetThreadExecutionState(busy ? ExecutionState.Continuous | ExecutionState.SystemRequired : ExecutionState.Continuous);
+    }
+
+    // ---- Settings & persistence ----
 
     public async Task ApplySettingsAsync()
     {
         if (_engine == null) return;
+        var settings = SettingsService.Instance.Current;
         // Start from the engine's current settings so cache dir / fast-resume options are preserved.
-        var newSettings = BuildSettings(new EngineSettingsBuilder(_engine.Settings), SettingsService.Instance.Current);
+        var newSettings = BuildSettings(new EngineSettingsBuilder(_engine.Settings), settings);
         await _engine.UpdateSettingsAsync(newSettings);
+
+        foreach (var vm in Torrents.ToList())
+        {
+            await vm.Manager.UpdateSettingsAsync(BuildTorrentSettings(settings, vm.Manager.Settings));
+            bool isPrivate = vm.Manager.Torrent?.IsPrivate == true;
+            if (settings.AddPublicTrackers && vm.AddedTrackers.Count == 0 && !isPrivate)
+                await AddPublicTrackersAsync(vm);
+        }
+        await TickAsync();
+    }
+
+    /// <summary>
+    /// Holds torrent traffic to a trickle so a speed test measures the line, not the line minus torrents.
+    /// Dispose to restore the user's limits.
+    /// </summary>
+    public async Task<IAsyncDisposable> ThrottleForSpeedTestAsync()
+    {
+        if (_engine == null) return new Restore(null);
+        var original = _engine.Settings;
+        var b = new EngineSettingsBuilder(original) { MaximumDownloadRate = 1024, MaximumUploadRate = 1024 };
+        await _engine.UpdateSettingsAsync(b.ToSettings());
+        // Let in-flight piece requests drain before measuring.
+        await Task.Delay(1500);
+        return new Restore(async () =>
+        {
+            if (_engine != null)
+                await _engine.UpdateSettingsAsync(BuildSettings(new EngineSettingsBuilder(_engine.Settings), SettingsService.Instance.Current));
+        });
+    }
+
+    private sealed class Restore(Func<Task>? undo) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            if (undo != null) await undo();
+        }
     }
 
     public void SaveState()
     {
+        // Saving before the restore finishes would write a partial list and lose the rest.
+        if (!_isInitialized) return;
+
         var settings = SettingsService.Instance.Current;
         settings.SavedTorrents = Torrents.Select(t => new SavedTorrentEntry
         {
             MagnetUri = t.MagnetUri,
             TorrentFilePath = t.TorrentFilePath,
             SaveDirectory = t.SaveDirectory,
-            WasRunning = t.Manager.State is not (TorrentState.Stopped or TorrentState.Stopping or TorrentState.Paused)
-        }).ToList();
+            WasRunning = t.WantsToRun,
+            SkippedFiles = t.SkippedPaths.ToList(),
+        }).Concat(_unrestored).ToList();
 
         SettingsService.Instance.Save();
     }
@@ -263,9 +520,11 @@ public class TorrentEngineService
     public async Task ShutdownAsync()
     {
         SaveState();
+        if (_keepingAwake) SetThreadExecutionState(ExecutionState.Continuous);
         if (_engine != null)
         {
-            await _engine.StopAllAsync();
+            // Bound the tracker "stopped" announces so fast-resume data is written before the window's own timeout.
+            await _engine.StopAllAsync(StopTimeout);
             _engine.Dispose();
             _engine = null;
         }
