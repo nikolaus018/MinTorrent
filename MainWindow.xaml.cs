@@ -39,6 +39,10 @@ public sealed partial class MainWindow : Window
     private bool _detailsHidden;
     private bool _dialogOpen;
     private bool _closing;
+    private bool _exitRequested;
+    private TrayIcon? _tray;
+    private readonly IntPtr _hwnd;
+    private readonly DispatcherTimer _reannounceTimer;
 
     public MainWindow()
     {
@@ -48,9 +52,27 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
 
+        _hwnd = WindowHelper.GetWindowHandle(this);
         var appWindow = WindowHelper.GetAppWindow(this);
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "MinTorrent.ico");
-        if (File.Exists(iconPath)) appWindow.SetIcon(iconPath);
+        if (File.Exists(iconPath))
+        {
+            appWindow.SetIcon(iconPath);
+            _tray = new TrayIcon(_hwnd, iconPath, "MinTorrent");
+            _tray.LeftClick += (_, _) => ToggleWindow();
+            _tray.MenuProvider = BuildTrayMenu;
+        }
+        WindowHelper.AddMessageHook(_hwnd, OnWindowMessage);
+
+        // After sleep or a network switch every peer connection is dead; ask for fresh peers once things settle.
+        _reannounceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+        _reannounceTimer.Tick += async (_, _) =>
+        {
+            _reannounceTimer.Stop();
+            try { await TorrentEngineService.Instance.ReannounceAllAsync(); } catch (Exception ex) { App.LogCrash(ex); }
+        };
+        Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += _ =>
+            DispatcherQueue.TryEnqueue(() => { _reannounceTimer.Stop(); _reannounceTimer.Start(); });
         // AppWindow sizes are physical pixels, so scale for the display (960 px is tiny at 150 %).
         double scale = WindowHelper.GetScale(this);
         appWindow.Resize(new Windows.Graphics.SizeInt32((int)(InitialWidth * scale), (int)(InitialHeight * scale)));
@@ -91,6 +113,10 @@ public sealed partial class MainWindow : Window
             args.Handled = true;
         };
         RootGrid.KeyboardAccelerators.Add(escape);
+        // Ctrl+Q quits for real (the close button only hides to the tray).
+        var quit = new KeyboardAccelerator { Key = VirtualKey.Q, Modifiers = VirtualKeyModifiers.Control };
+        quit.Invoked += (_, args) => { args.Handled = true; ExitApp(); };
+        RootGrid.KeyboardAccelerators.Add(quit);
         RootGrid.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
 
         _initTask = InitializeEngineAsync();
@@ -98,13 +124,110 @@ public sealed partial class MainWindow : Window
 
     private readonly Task _initTask;
 
-    /// <summary>Restores and focuses the window (another launch handed us a link or file).</summary>
+    /// <summary>Shows, restores and focuses the window (tray click, or another launch handed us a link or file).</summary>
     public void BringToFront()
     {
         var appWindow = WindowHelper.GetAppWindow(this);
+        if (!appWindow.IsVisible) appWindow.Show();
         if (appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
         Activate();
+        WindowHelper.ForceForeground(_hwnd);
+        UpdateUiState();
     }
+
+    // ---- Tray ----
+
+    /// <summary>Left click on the tray icon: bring the window up, or hide it if it's already in front.</summary>
+    private void ToggleWindow()
+    {
+        var appWindow = WindowHelper.GetAppWindow(this);
+        bool inFront = appWindow.IsVisible && GetForegroundWindow() == _hwnd
+                       && appWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+        if (inFront) HideToTray();
+        else BringToFront();
+    }
+
+    private void HideToTray()
+    {
+        WindowHelper.GetAppWindow(this).Hide();
+        var s = SettingsService.Instance.Current;
+        if (!s.TrayHintShown && _tray != null)
+        {
+            _tray.ShowNotification("MinTorrent is still running",
+                "Downloads continue in the background. Click the tray icon to open it, or right-click > Exit to quit.");
+            s.TrayHintShown = true;
+            SettingsService.Instance.Save();
+        }
+    }
+
+    private IReadOnlyList<TrayIcon.MenuItem> BuildTrayMenu()
+    {
+        var torrents = TorrentEngineService.Instance.Torrents;
+        bool visible = WindowHelper.GetAppWindow(this).IsVisible;
+        return new List<TrayIcon.MenuItem>
+        {
+            new(visible ? "Hide MinTorrent" : "Show MinTorrent", () => { if (visible) HideToTray(); else BringToFront(); }),
+            TrayIcon.MenuItem.Separator,
+            new("Resume all", () => _ = RunTrayActionAsync(TorrentEngineService.Instance.ResumeAllAsync),
+                torrents.Any(t => CanResume(t))),
+            new("Pause all", () => _ = RunTrayActionAsync(TorrentEngineService.Instance.PauseAllAsync),
+                torrents.Any(t => CanPause(t))),
+            TrayIcon.MenuItem.Separator,
+            new("Exit", ExitApp),
+        };
+    }
+
+    private async Task RunTrayActionAsync(Func<Task> action)
+    {
+        try { await action(); } catch (Exception ex) { App.LogCrash(ex); }
+        UpdateUiState();
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        if (_tray == null) return;
+        var engine = TorrentEngineService.Instance;
+        int downloading = engine.Torrents.Count(t => t.Manager.State is TorrentState.Downloading or TorrentState.Metadata);
+        _tray.Tooltip = $"MinTorrent\n↓ {FormatHelper.FormatSpeed(engine.TotalDownloadRate)}   ↑ {FormatHelper.FormatSpeed(engine.TotalUploadRate)}" +
+                        (downloading > 0 ? $"\n{downloading} downloading" : "");
+    }
+
+    /// <summary>Quits for real: stops every torrent cleanly, then closes.</summary>
+    public void ExitApp()
+    {
+        _exitRequested = true;
+        _ = ShutdownAndCloseAsync(); // runs once; repeated requests are ignored there
+    }
+
+    // ---- Windows messages: shutdown / sign-out, sleep ----
+
+    private const uint WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016, WM_POWERBROADCAST = 0x0218;
+    private const int PBT_APMRESUMEAUTOMATIC = 0x0012;
+
+    private IntPtr? OnWindowMessage(uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        switch (msg)
+        {
+            case WM_QUERYENDSESSION:
+                return new IntPtr(1); // never block Windows from shutting down
+            case WM_ENDSESSION when wParam != IntPtr.Zero:
+                // The process ends right after this returns: stop torrents now so their resume data is saved.
+                _exitRequested = _closing = true;
+                _updateTimer.Stop();
+                TorrentEngineService.Instance.StopForSessionEnd();
+                _tray?.Dispose();
+                _tray = null;
+                return IntPtr.Zero;
+            case WM_POWERBROADCAST when wParam.ToInt64() == PBT_APMRESUMEAUTOMATIC:
+                _reannounceTimer.Stop();
+                _reannounceTimer.Start();
+                return null;
+        }
+        return null;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     /// <summary>Magnet links and .torrent files handed over by Windows (link clicked, file double-clicked).</summary>
     public async void OpenExternal(IReadOnlyList<string> items)
@@ -200,7 +323,9 @@ public sealed partial class MainWindow : Window
         {
             Debug.WriteLine($"Tick failed: {ex.Message}");
         }
-        UpdateUiState();
+        UpdateTrayTooltip();
+        // Nothing to draw while the window is hidden in the tray; the engine work above still runs.
+        if (WindowHelper.GetAppWindow(this).IsVisible) UpdateUiState();
     }
 
     private void UpdateUiState()
@@ -812,25 +937,44 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    private void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_shutdownComplete) return;
-
         args.Cancel = true;
+
+        // The close button keeps MinTorrent (and the downloads) running in the tray; Exit really quits.
+        if (!_exitRequested && _tray != null && SettingsService.Instance.Current.CloseToTray)
+        {
+            HideToTray();
+            return;
+        }
+        _exitRequested = true;
+        _ = ShutdownAndCloseAsync();
+    }
+
+    private bool _shuttingDown;
+
+    private async Task ShutdownAndCloseAsync()
+    {
+        if (_shuttingDown) return;
+        _shuttingDown = true;
         _closing = true;
-        sender.Hide();
+        WindowHelper.GetAppWindow(this).Hide();
         _updateTimer.Stop();
         _statusMessageTimer.Stop();
+        _reannounceTimer.Stop();
         Optimizer.CancelWork();
         try
         {
             // Give the engine time to announce "stopped" and save resume data, but don't hang on dead trackers.
             await Task.WhenAny(TorrentEngineService.Instance.ShutdownAsync(), Task.Delay(TimeSpan.FromSeconds(10)));
         }
-        catch
+        catch (Exception ex)
         {
-            // Closing anyway.
+            App.LogCrash(ex); // closing anyway
         }
+        _tray?.Dispose();
+        _tray = null;
         _shutdownComplete = true;
         Close();
     }

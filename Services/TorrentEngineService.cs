@@ -22,6 +22,10 @@ public class TorrentEngineService
 
     private static readonly TimeSpan StallGrace = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+    // Errors (disk full, drive unplugged, folder locked) are often temporary: retry with growing pauses.
+    private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan MaxRetry = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan HealthyAfter = TimeSpan.FromMinutes(5);
 
     private ClientEngine? _engine;
     private readonly string _cacheDirectory;
@@ -317,6 +321,8 @@ public class TorrentEngineService
         item.WantsToRun = true;
         item.ForceStart = force;
         item.SlowSince = null;
+        item.NextRetryUtc = null;
+        item.RetryDelay = TimeSpan.Zero;
         // A torrent in the Error state can't be started directly: stopping it clears the error first.
         if (item.Manager.State == TorrentState.Error)
             await item.Manager.StopAsync(StopTimeout);
@@ -329,6 +335,7 @@ public class TorrentEngineService
         item.WantsToRun = false;
         item.ForceStart = false;
         item.IsQueued = false;
+        item.NextRetryUtc = null;
         // Stop rather than MonoTorrent's Pause: a paused torrent keeps its peer connections (using up the
         // connection limit) and comes back as Stopped after a restart anyway. The UI calls a stopped torrent
         // the user doesn't want running "Paused".
@@ -391,6 +398,8 @@ public class TorrentEngineService
                 else
                     vm.SlowSince = null;
 
+                await RetryIfFailedAsync(vm, now);
+
                 if (vm.Manager.HasMetadata)
                 {
                     if (vm.AddedTrackers.Count > 0 && vm.Manager.Torrent?.IsPrivate == true)
@@ -407,6 +416,89 @@ public class TorrentEngineService
         {
             _ticking = false;
         }
+    }
+
+    /// <summary>
+    /// A torrent the user wants running that hit an error is stopped (which clears the error) after a pause,
+    /// and the queue starts it again. Pauses grow 15 s, 30 s, 1 min ... up to 10 min, so a full disk isn't hammered.
+    /// </summary>
+    private static async Task RetryIfFailedAsync(TorrentItemViewModel vm, DateTime now)
+    {
+        var state = vm.Manager.State;
+        if (state != TorrentState.Error || !vm.WantsToRun)
+        {
+            vm.NextRetryUtc = null;
+            // Running fine for a while: the next error starts again from a short pause.
+            if (state is TorrentState.Downloading or TorrentState.Seeding && vm.Manager.StartTime < now.ToLocalTime() - HealthyAfter)
+                vm.RetryDelay = TimeSpan.Zero;
+            return;
+        }
+
+        if (vm.NextRetryUtc == null)
+        {
+            vm.RetryDelay = vm.RetryDelay == TimeSpan.Zero ? FirstRetry : TimeSpan.FromTicks(Math.Min(vm.RetryDelay.Ticks * 2, MaxRetry.Ticks));
+            vm.NextRetryUtc = now + vm.RetryDelay;
+            System.Diagnostics.Debug.WriteLine($"{vm.Name}: {vm.ErrorText}; retrying in {vm.RetryDelay}");
+            return;
+        }
+
+        if (now >= vm.NextRetryUtc)
+        {
+            vm.NextRetryUtc = null;
+            await TryAsync(() => vm.Manager.StopAsync(StopTimeout)); // RunQueueAsync starts it again
+        }
+    }
+
+    /// <summary>
+    /// Asks trackers, DHT and the local network for peers again. Used after the PC wakes up or the network
+    /// changes: every old connection is dead then, and the next regular announce could be 30 minutes away.
+    /// </summary>
+    public async Task ReannounceAllAsync()
+    {
+        if (_engine == null) return;
+        foreach (var vm in Torrents.ToList())
+        {
+            if (vm.Manager.State is not (TorrentState.Downloading or TorrentState.Seeding or TorrentState.Metadata)) continue;
+            await TryAsync(async () => await vm.Manager.TrackerManager.AnnounceAsync(System.Threading.CancellationToken.None));
+            if (vm.Manager.Torrent?.IsPrivate != true)
+            {
+                await TryAsync(async () => await vm.Manager.DhtAnnounceAsync());
+                await TryAsync(async () => await vm.Manager.LocalPeerAnnounceAsync());
+            }
+        }
+    }
+
+    public async Task PauseAllAsync()
+    {
+        foreach (var vm in Torrents.ToList().Where(t => t.WantsToRun))
+            await TryAsync(() => PauseAsync(vm));
+    }
+
+    public async Task ResumeAllAsync()
+    {
+        foreach (var vm in Torrents.ToList().Where(t => !t.WantsToRun || t.Manager.State == TorrentState.Error))
+            await TryAsync(() => StartAsync(vm));
+    }
+
+    /// <summary>
+    /// Windows is shutting down or signing out and will end the process within seconds. Stops every torrent
+    /// so fast-resume data is written (otherwise the next start re-checks every file). Blocks the UI thread,
+    /// so the engine work runs on the thread pool, not through the blocked UI context.
+    /// </summary>
+    public void StopForSessionEnd()
+    {
+        SaveState();
+        var engine = _engine;
+        if (engine == null) return;
+        try
+        {
+            Task.Run(() => engine.StopAllAsync(TimeSpan.FromSeconds(3))).Wait(TimeSpan.FromSeconds(5));
+        }
+        catch
+        {
+            // Out of time: the next start re-checks the files, nothing is lost.
+        }
+        if (_keepingAwake) SetThreadExecutionState(ExecutionState.Continuous);
     }
 
     private static async Task ApplySkippedFilesAsync(TorrentItemViewModel vm)

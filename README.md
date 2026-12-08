@@ -14,6 +14,8 @@ A modern, sleek, and lightweight BitTorrent client for Windows 10/11 built with 
   - Powered by **MonoTorrent**, supporting BitTorrent v1 & v2, DHT (Distributed Hash Table), Local Peer Discovery (LPD), and UPnP / NAT-PMP port forwarding.
   - Support for opening `.torrent` files and parsing `magnet:` URIs.
   - **Drag and Drop**: Drag any `.torrent` file directly onto the window to begin downloading immediately.
+- **Lives in the system tray**: closing the window keeps downloads running. Click the tray icon to show or hide the window; right-click > Exit (or Ctrl+Q) quits. Optionally starts in the tray when you sign in.
+- **Reliable downloads**: torrents that hit an error (full disk, unplugged drive) retry on their own with growing pauses; after sleep or a network change MinTorrent asks for fresh peers right away; on Windows shutdown or sign-out every torrent is stopped cleanly so no re-check is needed next time.
 - **Opens magnet links and .torrent files**: `install.ps1` registers MinTorrent for both (current user, no admin). Clicking a magnet link opens the Add dialog in the running window; a second launch always goes to the window that's already open. If another app is set as default, Settings > Default app shows where to switch.
 - **Torrent Controls**:
   - Resume, pause, and stop torrents.

@@ -62,6 +62,11 @@ public class AppSettings
 
     public bool PreventSleepWhileDownloading { get; set; } = false;
 
+    /// <summary>The close button hides the window to the tray; downloads keep running until Exit.</summary>
+    public bool CloseToTray { get; set; } = true;
+    /// <summary>Whether the "still running in the tray" notice was shown (once).</summary>
+    public bool TrayHintShown { get; set; }
+
     // ---- Last speed check ----
     public double? MeasuredDownloadMbps { get; set; }
     public double? MeasuredUploadMbps { get; set; }

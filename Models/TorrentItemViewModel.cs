@@ -46,6 +46,10 @@ public class TorrentItemViewModel : INotifyPropertyChanged
     public DateTime? SlowSince { get; set; }
     public HashSet<string> SkippedPaths { get; } = new(StringComparer.Ordinal);
     public bool PrioritiesApplied { get; set; }
+    /// <summary>When an errored torrent is next restarted automatically; null when no retry is pending.</summary>
+    public DateTime? NextRetryUtc { get; set; }
+    /// <summary>Wait before the next automatic retry; doubles after each failure, resets once it runs fine.</summary>
+    public TimeSpan RetryDelay { get; set; }
     /// <summary>Public trackers this app added, so they can be taken off again if the torrent turns out private.</summary>
     public List<Uri> AddedTrackers { get; } = new();
 
@@ -324,7 +328,12 @@ public class TorrentItemViewModel : INotifyPropertyChanged
 
         // The error goes where the eye already is, instead of only into the details panel.
         if (state == TorrentState.Error)
-            FormattedProgressDetail = $"Error: {ErrorText}";
+        {
+            var retry = NextRetryUtc is { } at && WantsToRun
+                ? $" (retrying in {FormatHelper.FormatEta(at - DateTime.UtcNow) switch { "—" => "a moment", var t => t }})"
+                : "";
+            FormattedProgressDetail = $"Error: {ErrorText}{retry}";
+        }
 
         IsDownloadingOrSeeding = state == TorrentState.Downloading || state == TorrentState.Seeding;
 

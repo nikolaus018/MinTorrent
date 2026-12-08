@@ -7,10 +7,14 @@ $targetExe = Join-Path $installDir "MinTorrent.exe"
 # 0. Make sure it isn't running, wipe the old program files (leftover runtime DLLs from a previous
 #    build confuse the .NET host), then publish a self-contained build so no .NET install is needed.
 #    User data lives in %LOCALAPPDATA%\MinTorrent, not here, so it is untouched.
-#    Close it the normal way first, so it saves fast-resume data; force only if it doesn't exit.
-foreach ($p in @(Get-Process MinTorrent -ErrorAction SilentlyContinue)) {
-    [void]$p.CloseMainWindow()
-    if (-not $p.WaitForExit(15000)) { $p | Stop-Process -Force }
+#    Ask it to quit the normal way first (it usually lives in the tray, with no window to close), so it
+#    stops torrents and saves fast-resume data; force only if it doesn't exit.
+$running = @(Get-Process MinTorrent -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    if (Test-Path $targetExe) { Start-Process -FilePath $targetExe -ArgumentList '--exit' -Wait }
+    foreach ($p in $running) {
+        if (-not $p.WaitForExit(20000)) { $p | Stop-Process -Force }
+    }
 }
 Start-Sleep -Milliseconds 500
 if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }

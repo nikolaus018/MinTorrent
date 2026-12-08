@@ -21,6 +21,8 @@ namespace MinTorrent;
 public static class Program
 {
     private const string InstanceKey = "MinTorrent.Main";
+    /// <summary>`MinTorrent.exe --exit`: asks a running MinTorrent to stop its torrents cleanly and quit (used by install.ps1).</summary>
+    public const string ExitArgument = "--exit";
 
     [STAThread]
     private static int Main(string[] args)
@@ -34,12 +36,14 @@ public static class Program
 
         WinRT.ComWrappersSupport.InitializeComWrappers();
 
+        bool exitRequest = args.Any(a => a.Equals(ExitArgument, StringComparison.OrdinalIgnoreCase));
         var mainInstance = AppInstance.FindOrRegisterForKey(InstanceKey);
         if (!mainInstance.IsCurrent)
         {
-            RedirectTo(mainInstance);
+            RedirectTo(mainInstance, takeFocus: !exitRequest);
             return 0;
         }
+        if (exitRequest) return 0; // nothing running to stop
 
         Application.Start(p =>
         {
@@ -76,15 +80,16 @@ public static class Program
         }
     }
 
-    private static void RedirectTo(AppInstance mainInstance)
+    private static void RedirectTo(AppInstance mainInstance, bool takeFocus)
     {
-        // We were started by the user's click, so we may hand focus to the running window.
-        try
+        // We were started by the user's click (or a browser), so we may hand focus to the running window.
+        // Its window may be hidden in the tray, so it shows itself; we only grant it the right to come forward.
+        if (takeFocus) try
         {
+            AllowSetForegroundWindow((int)mainInstance.ProcessId);
             var hwnd = Process.GetProcessById((int)mainInstance.ProcessId).MainWindowHandle;
             if (hwnd != IntPtr.Zero)
             {
-                AllowSetForegroundWindow((int)mainInstance.ProcessId);
                 if (IsIconic(hwnd)) ShowWindow(hwnd, 9 /* SW_RESTORE */);
                 SetForegroundWindow(hwnd);
             }

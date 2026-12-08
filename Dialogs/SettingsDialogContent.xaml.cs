@@ -45,6 +45,8 @@ public sealed partial class SettingsDialogContent : UserControl
         PexToggle.IsOn = s.EnablePeerExchange;
         LpdToggle.IsOn = s.EnableLocalPeerDiscovery;
         PublicTrackersToggle.IsOn = s.AddPublicTrackers;
+        CloseToTrayToggle.IsOn = s.CloseToTray;
+        try { StartWithWindowsToggle.IsOn = StartupService.IsEnabled(); } catch { StartWithWindowsToggle.IsEnabled = false; }
         UpdateDefaultAppStatus();
     }
 
@@ -139,7 +141,10 @@ public sealed partial class SettingsDialogContent : UserControl
         s.EnablePeerExchange = PexToggle.IsOn;
         s.EnableLocalPeerDiscovery = LpdToggle.IsOn;
         s.AddPublicTrackers = PublicTrackersToggle.IsOn;
+        s.CloseToTray = CloseToTrayToggle.IsOn;
         s.Sanitize();
+        if (StartWithWindowsToggle.IsEnabled && StartWithWindowsToggle.IsOn != StartupService.IsEnabled())
+            StartupService.SetEnabled(StartWithWindowsToggle.IsOn);
 
         // Apply first: if the engine rejects something, the old file stays on disk instead of a broken one.
         await TorrentEngineService.Instance.ApplySettingsAsync();

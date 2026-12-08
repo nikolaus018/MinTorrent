@@ -108,9 +108,13 @@
             <ToggleSwitch x:Name="PublicTrackersToggle" Header="Add public trackers to public torrents" OffContent="Off" OnContent="On" />
         </StackPanel>
 
-        <!-- Default app -->
+        <!-- Windows integration -->
         <StackPanel Spacing="8">
-            <TextBlock Text="Default app" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <TextBlock Text="Windows" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <ToggleSwitch x:Name="CloseToTrayToggle" Header="Closing the window keeps downloads running in the tray" OffContent="Off" OnContent="On" />
+            <ToggleSwitch x:Name="StartWithWindowsToggle" Header="Start in the tray when I sign in to Windows" OffContent="Off" OnContent="On" />
+            <TextBlock FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,0,8"
+                       Text="To quit completely, right-click the tray icon and choose Exit, or press Ctrl+Q." />
             <TextBlock x:Name="DefaultAppStatusText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <Button x:Name="DefaultAppButton" Click="DefaultAppButton_Click">
                 <StackPanel Orientation="Horizontal" Spacing="8">

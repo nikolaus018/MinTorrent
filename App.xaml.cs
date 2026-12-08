@@ -15,7 +15,17 @@ public partial class App : Application
     public App()
     {
         this.InitializeComponent();
-        UnhandledException += (_, e) => LogCrash(e.Exception);
+        // A bug in some button handler must not take running downloads down with it: log it and carry on.
+        UnhandledException += (_, e) =>
+        {
+            LogCrash(e.Exception);
+            e.Handled = true;
+        };
+        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            LogCrash(e.Exception);
+            e.SetObserved();
+        };
     }
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
@@ -23,7 +33,10 @@ public partial class App : Application
         try
         {
             m_window = new MainWindow();
-            m_window.Activate();
+            // Started at sign-in: stay in the tray and just get the downloads going.
+            bool startHidden = Environment.GetCommandLineArgs().Skip(1)
+                .Any(a => a.Equals(StartupService.TrayArgument, StringComparison.OrdinalIgnoreCase));
+            if (!startHidden) m_window.Activate();
 
             // Opened by double-clicking a .torrent file or clicking a magnet link.
             var items = Program.ExtractItems(Environment.GetCommandLineArgs().Skip(1));
@@ -32,6 +45,11 @@ public partial class App : Application
             // A later launch (another link or file) is redirected here by Program.Main.
             AppInstance.GetCurrent().Activated += (_, e) =>
             {
+                if (IsExitRequest(e))
+                {
+                    m_window.DispatcherQueue.TryEnqueue(m_window.ExitApp);
+                    return;
+                }
                 var forwarded = ItemsFrom(e);
                 m_window.DispatcherQueue.TryEnqueue(() =>
                 {
@@ -41,11 +59,25 @@ public partial class App : Application
             };
 
             FileAssociationService.RefreshIfRegistered();
+            StartupService.RefreshIfEnabled();
         }
         catch (Exception ex)
         {
             LogCrash(ex);
             throw;
+        }
+    }
+
+    private static bool IsExitRequest(AppActivationArguments e)
+    {
+        try
+        {
+            return e.Data is Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs l
+                   && Program.SplitCommandLine(l.Arguments).Any(a => a.Equals(Program.ExitArgument, StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return false;
         }
     }
 
