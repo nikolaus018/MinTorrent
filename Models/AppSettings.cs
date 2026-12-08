@@ -10,6 +10,7 @@ public class SavedTorrentEntry
     public string? TorrentFilePath { get; set; }
     public string SaveDirectory { get; set; } = string.Empty;
     public bool WasRunning { get; set; } = true;
+    public bool ForceStart { get; set; }
 
     /// <summary>Paths (relative to the torrent) the user chose not to download. MonoTorrent does not persist priorities itself.</summary>
     public List<string> SkippedFiles { get; set; } = new();

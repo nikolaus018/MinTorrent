@@ -34,21 +34,24 @@ public class SettingsService
     public static string DefaultDownloadsFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 
+    private string BackupPath => _settingsFilePath + ".bak";
+
     public AppSettings Load()
     {
-        AppSettings? loaded = null;
-        try
+        AppSettings? loaded = TryRead(_settingsFilePath);
+        if (loaded == null && File.Exists(_settingsFilePath))
         {
-            if (File.Exists(_settingsFilePath))
-                loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_settingsFilePath), JsonOptions);
-        }
-        catch
-        {
-            // A corrupt file must not be silently overwritten: keep it so the torrent list can be recovered by hand.
+            // A corrupt file must not cost the torrent list: keep it for inspection and use the last good copy.
             try { File.Copy(_settingsFilePath, _settingsFilePath + ".corrupt", overwrite: true); } catch { }
+            loaded = TryRead(BackupPath);
+        }
+        else if (loaded == null)
+        {
+            loaded = TryRead(BackupPath); // settings.json deleted, backup still there
         }
 
         var settings = loaded ?? new AppSettings();
+        settings.SavedTorrents ??= new();
         settings.Sanitize();
 
         // Never fall back to %TEMP%: Storage Sense and cleanup tools delete files there.
@@ -57,15 +60,42 @@ public class SettingsService
         return settings;
     }
 
+    private static AppSettings? TryRead(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), JsonOptions) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private readonly object _saveLock = new();
+
     public void Save()
     {
         try
         {
-            var json = JsonSerializer.Serialize(Current, JsonOptions);
-            // Write then swap, so a crash mid-write can't leave a half-written file that loses every torrent.
-            var tmp = _settingsFilePath + ".tmp";
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, _settingsFilePath, overwrite: true);
+            lock (_saveLock)
+            {
+                var json = JsonSerializer.Serialize(Current, JsonOptions);
+                // Write, flush to disk, then swap, so a crash or power cut mid-write can't leave a half-written
+                // file. The previous good file becomes the backup Load() falls back to.
+                var tmp = _settingsFilePath + ".tmp";
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(fs))
+                {
+                    writer.Write(json);
+                    writer.Flush();
+                    fs.Flush(flushToDisk: true);
+                }
+                if (File.Exists(_settingsFilePath))
+                    File.Replace(tmp, _settingsFilePath, BackupPath, ignoreMetadataErrors: true);
+                else
+                    File.Move(tmp, _settingsFilePath);
+            }
         }
         catch (Exception ex)
         {

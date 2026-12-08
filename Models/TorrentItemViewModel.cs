@@ -50,6 +50,14 @@ public class TorrentItemViewModel : INotifyPropertyChanged
     public DateTime? NextRetryUtc { get; set; }
     /// <summary>Wait before the next automatic retry; doubles after each failure, resets once it runs fine.</summary>
     public TimeSpan RetryDelay { get; set; }
+    /// <summary>Bytes of the wanted files not downloaded yet (0 until the torrent's info is known).</summary>
+    public long RemainingBytes { get; private set; }
+    /// <summary>Set by the engine when the drive can't hold what's left to download; shown on the card.</summary>
+    public string DiskWarning { get; set; } = "";
+    // Notification bookkeeping, so each event is announced once.
+    public bool WasDownloading { get; set; }
+    public bool ErrorNotified { get; set; }
+    public bool DiskWarningNotified { get; set; }
     /// <summary>Public trackers this app added, so they can be taken off again if the torrent turns out private.</summary>
     public List<Uri> AddedTrackers { get; } = new();
 
@@ -260,6 +268,7 @@ public class TorrentItemViewModel : INotifyPropertyChanged
                 ? Manager.Files.Where(f => f.Priority != MonoTorrent.Priority.DoNotDownload).Sum(f => f.Length)
                 : Manager.Torrent?.Size ?? 0;
         }
+        RemainingBytes = totalBytes > 0 ? Math.Max(0, totalBytes - (long)(totalBytes * (prog / 100.0))) : 0;
         long bytesDownloaded = Manager.Monitor.DataBytesReceived;
         if (totalBytes > 0)
         {
@@ -333,6 +342,10 @@ public class TorrentItemViewModel : INotifyPropertyChanged
                 ? $" (retrying in {FormatHelper.FormatEta(at - DateTime.UtcNow) switch { "—" => "a moment", var t => t }})"
                 : "";
             FormattedProgressDetail = $"Error: {ErrorText}{retry}";
+        }
+        else if (!string.IsNullOrEmpty(DiskWarning))
+        {
+            FormattedProgressDetail += $"  ·  {DiskWarning}";
         }
 
         IsDownloadingOrSeeding = state == TorrentState.Downloading || state == TorrentState.Seeding;

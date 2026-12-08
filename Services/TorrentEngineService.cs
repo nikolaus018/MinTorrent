@@ -30,6 +30,9 @@ public class TorrentEngineService
     private ClientEngine? _engine;
     private readonly string _cacheDirectory;
     private readonly string _torrentsDirectory;
+    // Exists while the engine runs; still there at startup means the last session crashed or was killed.
+    private readonly string _runningMarker;
+    private bool _recheckAfterCrash;
     private DispatcherQueue? _uiQueue;
     private bool _isInitialized;
     private bool _ticking;
@@ -39,6 +42,16 @@ public class TorrentEngineService
     private readonly List<SavedTorrentEntry> _unrestored = new();
 
     public ObservableCollection<TorrentItemViewModel> Torrents { get; } = new();
+
+    /// <summary>A download finished while MinTorrent was running.</summary>
+    public event EventHandler<TorrentItemViewModel>? DownloadCompleted;
+    /// <summary>A download hit an error (raised once per episode; it retries by itself).</summary>
+    public event EventHandler<TorrentItemViewModel>? DownloadFailed;
+    /// <summary>The drive can't hold what's left of a download.</summary>
+    public event EventHandler<TorrentItemViewModel>? DiskSpaceLow;
+
+    private DateTime _lastDiskCheck = DateTime.MinValue;
+    private static readonly TimeSpan DiskCheckInterval = TimeSpan.FromSeconds(30);
 
     public ClientEngine? Engine => _engine;
     public long TotalDownloadRate => _engine?.TotalDownloadRate ?? 0;
@@ -67,6 +80,7 @@ public class TorrentEngineService
             "MinTorrent");
         _cacheDirectory = Path.Combine(root, "Cache");
         _torrentsDirectory = Path.Combine(root, "Torrents");
+        _runningMarker = Path.Combine(root, "running.marker");
         Directory.CreateDirectory(_cacheDirectory);
         Directory.CreateDirectory(_torrentsDirectory);
     }
@@ -79,6 +93,13 @@ public class TorrentEngineService
 
         var settings = SettingsService.Instance.Current;
         settings.Sanitize();
+
+        // After a crash or power cut, resume data can be older than what is on disk (verified with MonoTorrent
+        // 3.0.2: a killed download restarted at 0 % and fetched everything again). Re-checking the files instead
+        // keeps every piece already downloaded. Never trusts stale data, so nothing can be corrupted either way.
+        _recheckAfterCrash = File.Exists(_runningMarker);
+        try { File.WriteAllText(_runningMarker, DateTime.UtcNow.ToString("o")); } catch { }
+
         _engine = new ClientEngine(BuildSettings(new EngineSettingsBuilder
         {
             CacheDirectory = _cacheDirectory,
@@ -93,10 +114,11 @@ public class TorrentEngineService
             try
             {
                 TorrentItemViewModel? vm = null;
+                bool recheck = _recheckAfterCrash && saved.WasRunning;
                 if (!string.IsNullOrWhiteSpace(saved.TorrentFilePath) && File.Exists(saved.TorrentFilePath))
-                    vm = await AddTorrentFileInternalAsync(saved.TorrentFilePath, saved.SaveDirectory);
+                    vm = await AddTorrentFileInternalAsync(saved.TorrentFilePath, saved.SaveDirectory, recheck);
                 else if (!string.IsNullOrWhiteSpace(saved.MagnetUri))
-                    vm = await AddMagnetInternalAsync(saved.MagnetUri, saved.SaveDirectory);
+                    vm = await AddMagnetInternalAsync(saved.MagnetUri, saved.SaveDirectory, recheck);
 
                 if (vm == null)
                 {
@@ -105,6 +127,7 @@ public class TorrentEngineService
                     continue;
                 }
                 vm.WantsToRun = saved.WasRunning;
+                vm.ForceStart = saved.WasRunning && saved.ForceStart;
                 foreach (var p in saved.SkippedFiles) vm.SkippedPaths.Add(p);
             }
             catch (Exception ex)
@@ -204,13 +227,14 @@ public class TorrentEngineService
         return dir;
     }
 
-    private async Task<TorrentItemViewModel> AddMagnetInternalAsync(string magnetUri, string saveDir)
+    private async Task<TorrentItemViewModel> AddMagnetInternalAsync(string magnetUri, string saveDir, bool recheck = false)
     {
         if (_engine == null) throw new InvalidOperationException("Torrent engine not initialized");
 
         var magnet = MagnetLink.Parse(magnetUri);
         var existing = FindExisting(magnet.InfoHashes);
         if (existing != null) return existing;
+        if (recheck) DropResumeData(magnet.InfoHashes);
 
         var settings = SettingsService.Instance.Current;
         var manager = await _engine.AddAsync(magnet, saveDir, BuildTorrentSettings(settings));
@@ -223,13 +247,14 @@ public class TorrentEngineService
         return vm;
     }
 
-    private async Task<TorrentItemViewModel> AddTorrentFileInternalAsync(string filePath, string saveDir)
+    private async Task<TorrentItemViewModel> AddTorrentFileInternalAsync(string filePath, string saveDir, bool recheck = false)
     {
         if (_engine == null) throw new InvalidOperationException("Torrent engine not initialized");
 
         var torrent = await Torrent.LoadAsync(filePath);
         var existing = FindExisting(torrent.InfoHashes);
         if (existing != null) return existing;
+        if (recheck) DropResumeData(torrent.InfoHashes);
 
         var settings = SettingsService.Instance.Current;
         var manager = await _engine.AddAsync(torrent, saveDir, BuildTorrentSettings(settings));
@@ -271,6 +296,30 @@ public class TorrentEngineService
         {
             return null;
         }
+    }
+
+    /// <summary>Deletes saved resume data so the engine hash-checks the files on disk when the torrent starts.</summary>
+    private void DropResumeData(InfoHashes hashes)
+    {
+        try
+        {
+            var path = _engine?.Settings.GetFastResumePath(hashes);
+            if (path != null && File.Exists(path)) File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Couldn't drop resume data: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// MonoTorrent 3.0.2 leaks a file handle when a write fails (verified: the finished file stayed locked).
+    /// The handle is unreachable, so a collection closes it; cheap, and only run after errors and completions.
+    /// </summary>
+    private static void ReleaseLeakedFileHandles()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
     }
 
     private TorrentItemViewModel? FindExisting(InfoHashes hashes)
@@ -399,6 +448,7 @@ public class TorrentEngineService
                     vm.SlowSince = null;
 
                 await RetryIfFailedAsync(vm, now);
+                RaiseEvents(vm);
 
                 if (vm.Manager.HasMetadata)
                 {
@@ -411,11 +461,75 @@ public class TorrentEngineService
 
             await RunQueueAsync(settings, now);
             UpdateKeepAwake(settings);
+            if (now - _lastDiskCheck > DiskCheckInterval)
+            {
+                _lastDiskCheck = now;
+                CheckDiskSpace();
+            }
         }
         finally
         {
             _ticking = false;
         }
+    }
+
+    private void RaiseEvents(TorrentItemViewModel vm)
+    {
+        var state = vm.Manager.State;
+        bool done = vm.IsDownloadDone;
+
+        // "Finished" only counts if we saw it downloading, so restored complete torrents don't announce themselves.
+        if (vm.WasDownloading && done)
+        {
+            ReleaseLeakedFileHandles(); // so the finished file can be opened, moved or deleted right away
+            DownloadCompleted?.Invoke(this, vm);
+        }
+        vm.WasDownloading = state is TorrentState.Downloading && !done;
+
+        if (state == TorrentState.Error && vm.WantsToRun && !vm.ErrorNotified)
+        {
+            vm.ErrorNotified = true;
+            DownloadFailed?.Invoke(this, vm);
+        }
+        else if (state is TorrentState.Downloading or TorrentState.Seeding)
+        {
+            vm.ErrorNotified = false;
+        }
+    }
+
+    /// <summary>
+    /// MonoTorrent doesn't reserve space up front, so a big download fails only when the disk is full.
+    /// Warn early: per drive, compare free space with what all active downloads on it still need.
+    /// </summary>
+    private void CheckDiskSpace()
+    {
+        var active = Torrents.Where(t => t.WantsToRun && !t.IsDownloadDone && t.RemainingBytes > 0).ToList();
+        foreach (var drive in active.GroupBy(t => SafeRoot(t.SaveDirectory), StringComparer.OrdinalIgnoreCase))
+        {
+            long? free = null;
+            try { if (drive.Key != null) free = new DriveInfo(drive.Key).AvailableFreeSpace; } catch { }
+            long needed = drive.Sum(t => t.RemainingBytes);
+            const long Margin = 100L * 1024 * 1024;
+            bool low = free is { } f && f < needed + Margin;
+            foreach (var vm in drive)
+            {
+                vm.DiskWarning = low
+                    ? $"Not enough space on {drive.Key}: {Helpers.FormatHelper.FormatBytes(free!.Value)} free, {Helpers.FormatHelper.FormatBytes(needed)} still to download"
+                    : "";
+                if (low && !vm.DiskWarningNotified)
+                {
+                    vm.DiskWarningNotified = true;
+                    DiskSpaceLow?.Invoke(this, vm);
+                }
+                else if (!low) vm.DiskWarningNotified = false;
+            }
+        }
+        foreach (var vm in Torrents.Except(active)) vm.DiskWarning = "";
+    }
+
+    private static string? SafeRoot(string path)
+    {
+        try { return Path.GetPathRoot(Path.GetFullPath(path)); } catch { return null; }
     }
 
     /// <summary>
@@ -446,6 +560,7 @@ public class TorrentEngineService
         {
             vm.NextRetryUtc = null;
             await TryAsync(() => vm.Manager.StopAsync(StopTimeout)); // RunQueueAsync starts it again
+            ReleaseLeakedFileHandles();
         }
     }
 
@@ -492,7 +607,9 @@ public class TorrentEngineService
         if (engine == null) return;
         try
         {
-            Task.Run(() => engine.StopAllAsync(TimeSpan.FromSeconds(3))).Wait(TimeSpan.FromSeconds(5));
+            // Only a stop that finished in time counts as clean; otherwise the next start re-checks the files.
+            if (Task.Run(() => engine.StopAllAsync(TimeSpan.FromSeconds(3))).Wait(TimeSpan.FromSeconds(5)))
+                File.Delete(_runningMarker);
         }
         catch
         {
@@ -643,6 +760,7 @@ public class TorrentEngineService
             TorrentFilePath = t.TorrentFilePath,
             SaveDirectory = t.SaveDirectory,
             WasRunning = t.WantsToRun,
+            ForceStart = t.ForceStart,
             SkippedFiles = t.SkippedPaths.ToList(),
         }).Concat(_unrestored).ToList();
 
@@ -660,6 +778,8 @@ public class TorrentEngineService
             _engine.Dispose();
             _engine = null;
         }
+        // Every torrent stopped and wrote its resume data: the next start can trust it.
+        try { File.Delete(_runningMarker); } catch { }
     }
 
     private Task RunOnUiAsync(Action action)

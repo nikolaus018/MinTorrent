@@ -82,6 +82,12 @@ public sealed partial class MainWindow : Window
         appWindow.Closing += AppWindow_Closing;
 
         TorrentListView.ItemsSource = TorrentEngineService.Instance.Torrents;
+        TorrentEngineService.Instance.DownloadCompleted += (_, vm) =>
+            Notify("Download complete", vm.Name, $"Finished '{vm.Name}'");
+        TorrentEngineService.Instance.DownloadFailed += (_, vm) =>
+            Notify("Download problem", $"{vm.Name}: {vm.ErrorText}. MinTorrent will retry automatically.", $"'{vm.Name}' hit an error; retrying automatically");
+        TorrentEngineService.Instance.DiskSpaceLow += (_, vm) =>
+            Notify("Running out of disk space", vm.DiskWarning, vm.DiskWarning);
 
         _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
         _updateTimer.Tick += UpdateTimer_Tick;
@@ -127,6 +133,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Shows, restores and focuses the window (tray click, or another launch handed us a link or file).</summary>
     public void BringToFront()
     {
+        if (_closing) return;
         var appWindow = WindowHelper.GetAppWindow(this);
         if (!appWindow.IsVisible) appWindow.Show();
         if (appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
@@ -190,6 +197,14 @@ public sealed partial class MainWindow : Window
         int downloading = engine.Torrents.Count(t => t.Manager.State is TorrentState.Downloading or TorrentState.Metadata);
         _tray.Tooltip = $"MinTorrent\n↓ {FormatHelper.FormatSpeed(engine.TotalDownloadRate)}   ↑ {FormatHelper.FormatSpeed(engine.TotalUploadRate)}" +
                         (downloading > 0 ? $"\n{downloading} downloading" : "");
+    }
+
+    /// <summary>A Windows notification when the window isn't in front (the usual case in the tray), else a status message.</summary>
+    private void Notify(string title, string text, string statusText)
+    {
+        bool inFront = WindowHelper.GetAppWindow(this).IsVisible && GetForegroundWindow() == _hwnd;
+        if (!inFront && _tray != null) _tray.ShowNotification(title, text);
+        else ShowStatusMessage(statusText);
     }
 
     /// <summary>Quits for real: stops every torrent cleanly, then closes.</summary>
@@ -966,8 +981,9 @@ public sealed partial class MainWindow : Window
         Optimizer.CancelWork();
         try
         {
-            // Give the engine time to announce "stopped" and save resume data, but don't hang on dead trackers.
-            await Task.WhenAny(TorrentEngineService.Instance.ShutdownAsync(), Task.Delay(TimeSpan.FromSeconds(10)));
+            // Give the engine time to flush its write cache and save resume data (tracker announces are capped
+            // separately). The window is already hidden, so waiting costs the user nothing.
+            await Task.WhenAny(TorrentEngineService.Instance.ShutdownAsync(), Task.Delay(TimeSpan.FromSeconds(30)));
         }
         catch (Exception ex)
         {
