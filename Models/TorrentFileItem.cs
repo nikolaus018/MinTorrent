@@ -7,7 +7,7 @@ namespace MinTorrent.Models;
 public class TorrentFileItem : INotifyPropertyChanged
 {
     private double _progress;
-    private string _formattedProgress = "0%";
+    private string _formattedProgress = "0.0%";
     private bool _isIncluded = true;
 
     public MonoTorrent.ITorrentManagerFile? File { get; set; }
@@ -35,7 +35,7 @@ public class TorrentFileItem : INotifyPropertyChanged
         get => _progress;
         set
         {
-            if (Math.Abs(_progress - value) > 0.01)
+            if (_progress != value)
             {
                 _progress = value;
                 OnPropertyChanged();
@@ -56,6 +56,8 @@ public class TorrentFileItem : INotifyPropertyChanged
             }
         }
     }
+
+    public override string ToString() => $"{Path}, {FormattedLength}, {FormattedProgress}";
 
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)

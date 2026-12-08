@@ -5,25 +5,23 @@
     Width="460">
 
     <StackPanel Spacing="16">
-        <TextBlock Text="Enter the magnet URI to start downloading:" 
-                   Style="{StaticResource BodyTextBlockStyle}" 
-                   TextWrapping="Wrap" />
-
         <TextBox x:Name="MagnetTextBox"
-                 Header="Magnet Link"
-                 PlaceholderText="magnet:?xt=urn:btih:..."
+                 Header="Magnet link"
+                 PlaceholderText="magnet:?xt=urn:btih:…"
                  TextWrapping="Wrap"
                  AcceptsReturn="False"
-                 MaxHeight="100" />
+                 IsSpellCheckEnabled="False"
+                 MaxHeight="100"
+                 TextChanged="MagnetTextBox_TextChanged" />
 
         <StackPanel Spacing="6">
-            <TextBlock Text="Save Location" Style="{StaticResource BodyStrongTextBlockStyle}" />
+            <TextBlock Text="Save to" Style="{StaticResource BodyStrongTextBlockStyle}" />
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="SavePathTextBox" Grid.Column="0" />
+                <TextBox x:Name="SavePathTextBox" Grid.Column="0" AutomationProperties.Name="Save to" IsSpellCheckEnabled="False" />
                 <Button x:Name="BrowseButton" Grid.Column="1" Click="BrowseButton_Click">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE838;" FontSize="14" />

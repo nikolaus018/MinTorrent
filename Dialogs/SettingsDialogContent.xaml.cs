@@ -45,6 +45,36 @@ public sealed partial class SettingsDialogContent : UserControl
         PexToggle.IsOn = s.EnablePeerExchange;
         LpdToggle.IsOn = s.EnableLocalPeerDiscovery;
         PublicTrackersToggle.IsOn = s.AddPublicTrackers;
+        UpdateDefaultAppStatus();
+    }
+
+    private void UpdateDefaultAppStatus()
+    {
+        bool here = FileAssociationService.IsRegisteredHere();
+        DefaultAppStatusText.Text = here
+            ? "Magnet links and .torrent files open in MinTorrent."
+            : "Magnet links and .torrent files don't open in MinTorrent yet.";
+        DefaultAppButton.Visibility = here ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void DefaultAppButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            FileAssociationService.Register();
+            // Windows won't let an app override a default the user picked; if one is set, show where to change it.
+            if (FileAssociationService.HasUserChoiceForOtherApp())
+            {
+                await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:defaultapps?registeredAppUser=MinTorrent"));
+                DefaultAppStatusText.Text = "Another app is set as the default. In the Settings window that opened, choose MinTorrent for MAGNET and .torrent.";
+                return;
+            }
+            UpdateDefaultAppStatus();
+        }
+        catch (Exception ex)
+        {
+            DefaultAppStatusText.Text = $"Couldn't register MinTorrent: {ex.Message}";
+        }
     }
 
     private async void BrowseButton_Click(object sender, RoutedEventArgs e)
@@ -78,6 +108,8 @@ public sealed partial class SettingsDialogContent : UserControl
 
         ErrorInfoBar.Message = error ?? "";
         ErrorInfoBar.IsOpen = error != null;
+        ErrorInfoBar.Visibility = error != null ? Visibility.Visible : Visibility.Collapsed; // no empty gap when closed
+        if (error != null) SettingsScroller.ChangeView(null, 0, null); // the error is at the top
         return error == null;
     }
 
@@ -88,7 +120,7 @@ public sealed partial class SettingsDialogContent : UserControl
     {
         var s = SettingsService.Instance.Current;
         s.DefaultDownloadPath = DefaultPathTextBox.Text.Trim();
-        s.MaxActiveDownloads = Read(MaxActiveNumberBox, 0);
+        s.MaxActiveDownloads = Read(MaxActiveNumberBox, s.MaxActiveDownloads);
         s.PreventSleepWhileDownloading = KeepAwakeToggle.IsOn;
         s.MaxDownloadSpeedKb = Read(MaxDownloadNumberBox, 0);
         s.MaxUploadSpeedKb = Read(MaxUploadNumberBox, 0);
@@ -99,7 +131,7 @@ public sealed partial class SettingsDialogContent : UserControl
         s.DiskCacheMb = Read(DiskCacheNumberBox, s.DiskCacheMb);
         s.MaxOpenFiles = Read(OpenFilesNumberBox, s.MaxOpenFiles);
         s.CacheReads = CacheReadsToggle.IsOn;
-        s.ListenPort = Read(PortNumberBox, 55123);
+        s.ListenPort = Read(PortNumberBox, s.ListenPort); // a cleared box keeps the current port
         if (EncryptionComboBox.SelectedItem is ComboBoxItem { Tag: string tag } && Enum.TryParse<EncryptionPreference>(tag, out var enc))
             s.Encryption = enc;
         s.EnableUpnp = UpnpToggle.IsOn;

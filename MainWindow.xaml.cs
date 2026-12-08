@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -6,8 +7,10 @@ using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using MonoTorrent.Client;
 using Windows.System;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -21,10 +24,21 @@ namespace MinTorrent;
 
 public sealed partial class MainWindow : Window
 {
+    // Effective (DPI-independent) sizes.
+    private const int InitialWidth = 1000, InitialHeight = 680;
+    private const int MinWidth = 720, MinHeight = 500;
+    // Below this width the toolbar shows icons only, so its two halves don't overlap.
+    private const double CompactToolbarWidth = 860;
+    private const double DetailsHeight = 230;
+
     private readonly DispatcherTimer _updateTimer;
+    private readonly DispatcherTimer _statusMessageTimer;
     private TorrentItemViewModel? _selectedTorrent;
     private bool _shutdownComplete;
     private bool _showingOptimizer;
+    private bool _detailsHidden;
+    private bool _dialogOpen;
+    private bool _closing;
 
     public MainWindow()
     {
@@ -35,7 +49,12 @@ public sealed partial class MainWindow : Window
         SetTitleBar(AppTitleBar);
 
         var appWindow = WindowHelper.GetAppWindow(this);
-        appWindow.Resize(new Windows.Graphics.SizeInt32(960, 640));
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "MinTorrent.ico");
+        if (File.Exists(iconPath)) appWindow.SetIcon(iconPath);
+        // AppWindow sizes are physical pixels, so scale for the display (960 px is tiny at 150 %).
+        double scale = WindowHelper.GetScale(this);
+        appWindow.Resize(new Windows.Graphics.SizeInt32((int)(InitialWidth * scale), (int)(InitialHeight * scale)));
+        WindowHelper.SetMinimumSize(this, MinWidth, MinHeight);
 
         // Intercept close so the engine can stop cleanly and write fast-resume data before the process exits.
         appWindow.Closing += AppWindow_Closing;
@@ -44,6 +63,13 @@ public sealed partial class MainWindow : Window
 
         _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
         _updateTimer.Tick += UpdateTimer_Tick;
+
+        _statusMessageTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        _statusMessageTimer.Tick += (_, _) =>
+        {
+            _statusMessageTimer.Stop();
+            StatusMessageText.Text = "";
+        };
 
         DetailsSelectorBar.SelectedItem = FilesTabItem;
 
@@ -55,7 +81,56 @@ public sealed partial class MainWindow : Window
             AutomationProperties.SetName(SpeedCheckButton, count > 0 ? $"Speed check, {count} settings can be faster" : "Speed check");
         };
 
-        _ = InitializeEngineAsync();
+        // Esc closes the speed check page, or hides the details panel.
+        var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
+        escape.Invoked += (_, args) =>
+        {
+            if (_showingOptimizer) ShowOptimizer(false);
+            else if (_selectedTorrent != null && !_detailsHidden) SetDetailsVisible(false);
+            else return;
+            args.Handled = true;
+        };
+        RootGrid.KeyboardAccelerators.Add(escape);
+        RootGrid.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+
+        _initTask = InitializeEngineAsync();
+    }
+
+    private readonly Task _initTask;
+
+    /// <summary>Restores and focuses the window (another launch handed us a link or file).</summary>
+    public void BringToFront()
+    {
+        var appWindow = WindowHelper.GetAppWindow(this);
+        if (appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
+        Activate();
+    }
+
+    /// <summary>Magnet links and .torrent files handed over by Windows (link clicked, file double-clicked).</summary>
+    public async void OpenExternal(IReadOnlyList<string> items)
+    {
+        try
+        {
+            await _initTask;
+            await WhenLoadedAsync();
+            if (_showingOptimizer) ShowOptimizer(false);
+
+            var files = items.Where(i => !i.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (files.Count > 0) await AddTorrentFilesAsync(files);
+
+            foreach (var magnet in items.Where(i => i.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase)))
+            {
+                // A clicked link gets the usual dialog, so nothing is downloaded without a yes. Only one dialog
+                // can be open at a time, so a link that arrives meanwhile waits its turn.
+                while (_dialogOpen && !_closing) await Task.Delay(300);
+                if (_closing) return;
+                await ShowAddMagnetDialogAsync(magnet);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
     }
 
     private async Task InitializeEngineAsync()
@@ -78,18 +153,30 @@ public sealed partial class MainWindow : Window
 
     private async void ShowOptimizer(bool show)
     {
+        if (_showingOptimizer == show)
+        {
+            if (show) await RefreshOptimizerAsync();
+            return;
+        }
         _showingOptimizer = show;
         Optimizer.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        UpdateUiState();
         if (show)
         {
             TuneInfoBar.IsOpen = false;
-            UpdateUiState();
-            await Optimizer.RefreshAsync();
+            await RefreshOptimizerAsync();
         }
         else
         {
-            UpdateUiState();
+            // Back on the list: put focus somewhere sensible for keyboard users.
+            if (TorrentContentGrid.Visibility == Visibility.Visible) TorrentListView.Focus(FocusState.Programmatic);
         }
+    }
+
+    private async Task RefreshOptimizerAsync()
+    {
+        try { await Optimizer.RefreshAsync(); }
+        catch (Exception ex) { ShowStatusMessage($"Speed check couldn't read this PC: {ex.Message}"); }
     }
 
     private void SpeedCheckButton_Click(object sender, RoutedEventArgs e) => ShowOptimizer(true);
@@ -126,11 +213,13 @@ public sealed partial class MainWindow : Window
         TorrentContentGrid.Visibility = !_showingOptimizer && hasTorrents ? Visibility.Visible : Visibility.Collapsed;
         UpdateCommandStates();
 
-        GlobalDownloadSpeedText.Text = $"↓ {FormatHelper.FormatSpeed(engine.TotalDownloadRate)}";
-        GlobalUploadSpeedText.Text = $"↑ {FormatHelper.FormatSpeed(engine.TotalUploadRate)}";
+        GlobalDownloadSpeedText.Text = FormatHelper.FormatSpeed(engine.TotalDownloadRate);
+        GlobalUploadSpeedText.Text = FormatHelper.FormatSpeed(engine.TotalUploadRate);
 
         int activeCount = torrents.Count(t => t.IsDownloadingOrSeeding);
-        ActiveTorrentsCountText.Text = $"{activeCount} active / {torrents.Count} total";
+        ActiveTorrentsCountText.Text = torrents.Count == 0
+            ? "No torrents"
+            : $"{activeCount} active of {torrents.Count}";
         DhtStatusText.Text = engine.DhtStatusText;
 
         if (_selectedTorrent != null)
@@ -143,29 +232,59 @@ public sealed partial class MainWindow : Window
     private void UpdateCommandStates()
     {
         var item = _showingOptimizer ? null : _selectedTorrent;
-        StartButton.IsEnabled = item != null && (!item.WantsToRun || item.Manager.State is MonoTorrent.Client.TorrentState.Error);
-        PauseButton.IsEnabled = item != null && item.WantsToRun;
+        StartButton.IsEnabled = item != null && CanResume(item);
+        PauseButton.IsEnabled = item != null && CanPause(item);
         RemoveButton.IsEnabled = item != null;
         OpenFolderButton.IsEnabled = item != null;
     }
 
+    private static bool CanResume(TorrentItemViewModel item) => !item.WantsToRun || item.Manager.State is TorrentState.Error;
+    private static bool CanPause(TorrentItemViewModel item) => item.WantsToRun;
+
     private void UpdateDetailsPanel(TorrentItemViewModel item)
     {
+        var m = item.Manager;
         DetailStatusText.Text = string.IsNullOrEmpty(item.ErrorText) ? item.StateText : $"Error: {item.ErrorText}";
         DetailSavePathText.Text = item.SaveDirectory;
         DetailHashText.Text = item.InfoHash;
+        DetailTransferText.Text = $"{FormatHelper.FormatBytes(m.Monitor.DataBytesReceived)} down, " +
+                                  $"{FormatHelper.FormatBytes(m.Monitor.DataBytesSent)} up this session";
 
-        if (item.Manager.Torrent != null)
+        if (m.Torrent is { } t)
         {
-            DetailPieceSizeText.Text = FormatHelper.FormatBytes(item.Manager.Torrent.PieceLength);
-            DetailPiecesCountText.Text = item.Manager.Torrent.PieceCount.ToString();
+            DetailSizeText.Text = $"{FormatHelper.FormatBytes(t.Size)} in {t.Files.Count} file{(t.Files.Count == 1 ? "" : "s")}";
+            DetailPiecesText.Text = $"{t.PieceCount:N0} × {FormatHelper.FormatBytes(t.PieceLength)}";
+            DetailPrivateText.Text = t.IsPrivate
+                ? "Private torrent: peers come only from its trackers (no DHT or Peer Exchange)"
+                : "Public torrent";
         }
         else
         {
-            DetailPieceSizeText.Text = "Retrieving metadata...";
-            DetailPiecesCountText.Text = "—";
+            DetailSizeText.Text = "Waiting for torrent info…";
+            DetailPiecesText.Text = "—";
+            DetailPrivateText.Text = "—";
         }
+
+        FilesEmptyText.Visibility = item.Files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private void SetDetailsVisible(bool visible)
+    {
+        _detailsHidden = !visible;
+        bool show = visible && _selectedTorrent != null;
+        DetailsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        DetailsRow.Height = new GridLength(show ? DetailsHeight : 0);
+    }
+
+    private void CloseDetailsButton_Click(object sender, RoutedEventArgs e) => SetDetailsVisible(false);
+
+    private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var labelVisibility = e.NewSize.Width < CompactToolbarWidth ? Visibility.Collapsed : Visibility.Visible;
+        AddFileLabel.Visibility = AddMagnetLabel.Visibility = SpeedCheckLabel.Visibility = SettingsLabel.Visibility = labelVisibility;
+    }
+
+    // ---- Adding torrents ----
 
     private async void AddFileButton_Click(object sender, RoutedEventArgs e)
     {
@@ -177,27 +296,73 @@ public sealed partial class MainWindow : Window
         picker.FileTypeFilter.Add(".torrent");
         WindowHelper.InitializePickerWithWindow(picker, this);
 
-        var file = await picker.PickSingleFileAsync();
-        if (file != null)
+        var files = await picker.PickMultipleFilesAsync();
+        if (files != null && files.Count > 0)
+            await AddTorrentFilesAsync(files.Select(f => f.Path).ToList());
+    }
+
+    private async Task AddTorrentFilesAsync(IReadOnlyList<string> paths)
+    {
+        TorrentItemViewModel? last = null;
+        var errors = new List<string>();
+        int added = 0;
+        foreach (var path in paths)
         {
             try
             {
-                await TorrentEngineService.Instance.AddTorrentFileAsync(file.Path);
-                UpdateUiState();
+                last = await TorrentEngineService.Instance.AddTorrentFileAsync(path);
+                added++;
+            }
+            catch (DuplicateTorrentException dup)
+            {
+                last = dup.Existing;
+                if (paths.Count == 1) ShowStatusMessage(dup.Message);
             }
             catch (Exception ex)
             {
-                await ShowErrorDialogAsync("Failed to add torrent file", ex.Message);
+                errors.Add($"{Path.GetFileName(path)}: {ex.Message}");
             }
+        }
+
+        UpdateUiState();
+        if (last != null) SelectTorrent(last);
+        if (added == 1 && last != null) ShowStatusMessage($"Added '{last.Name}'");
+        else if (added > 1) ShowStatusMessage($"Added {added} torrents");
+
+        if (errors.Count > 0)
+            await ShowErrorDialogAsync(errors.Count == 1 ? "Couldn't add the torrent" : "Some torrents couldn't be added",
+                string.Join("\n\n", errors));
+    }
+
+    private async Task AddMagnetAsync(string magnet, string? saveDir = null)
+    {
+        try
+        {
+            var vm = await TorrentEngineService.Instance.AddMagnetAsync(magnet, saveDir);
+            UpdateUiState();
+            SelectTorrent(vm);
+            ShowStatusMessage("Magnet link added. Fetching torrent info from peers…");
+        }
+        catch (DuplicateTorrentException dup)
+        {
+            SelectTorrent(dup.Existing);
+            ShowStatusMessage(dup.Message);
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorDialogAsync("Couldn't add the magnet link", ex.Message);
         }
     }
 
-    private async void AddMagnetButton_Click(object sender, RoutedEventArgs e)
+    private async void AddMagnetButton_Click(object sender, RoutedEventArgs e) => await ShowAddMagnetDialogAsync(null);
+
+    private async Task ShowAddMagnetDialogAsync(string? magnet)
     {
-        var dialogContent = new AddMagnetDialogContent(this);
+        if (_dialogOpen) return;
+        var dialogContent = new AddMagnetDialogContent(this, magnet);
         var dialog = new ContentDialog
         {
-            Title = "Add Magnet Link",
+            Title = "Add magnet link",
             Content = dialogContent,
             PrimaryButtonText = "Download",
             CloseButtonText = "Cancel",
@@ -207,59 +372,57 @@ public sealed partial class MainWindow : Window
         // Validate before the dialog closes so the error InfoBar is actually visible.
         dialog.PrimaryButtonClick += (_, args) => args.Cancel = !dialogContent.Validate();
 
-        var result = await dialog.ShowAsync();
+        var result = await ShowDialogAsync(dialog);
         if (result == ContentDialogResult.Primary)
-        {
-            try
-            {
-                await TorrentEngineService.Instance.AddMagnetAsync(dialogContent.MagnetUri, dialogContent.SavePath);
-                UpdateUiState();
-            }
-            catch (Exception ex)
-            {
-                await ShowErrorDialogAsync("Failed to add magnet link", ex.Message);
-            }
-        }
+            await AddMagnetAsync(dialogContent.MagnetUri, dialogContent.SavePath);
     }
+
+    private void SelectTorrent(TorrentItemViewModel vm)
+    {
+        if (_showingOptimizer) return;
+        SetDetailsVisible(true);
+        TorrentListView.SelectedItem = vm;
+        TorrentListView.ScrollIntoView(vm);
+    }
+
+    // ---- Toolbar ----
 
     private async void StartButton_Click(object sender, RoutedEventArgs e)
     {
-        if (TorrentListView.SelectedItem is TorrentItemViewModel item)
-        {
+        if (GetSelectedTorrent() is { } item)
             await RunGuardedAsync(() => TorrentEngineService.Instance.StartAsync(item));
-        }
+        UpdateUiState();
     }
 
     private async void PauseButton_Click(object sender, RoutedEventArgs e)
     {
-        if (TorrentListView.SelectedItem is TorrentItemViewModel item)
+        if (GetSelectedTorrent() is { } item)
         {
+            PauseButton.IsEnabled = false; // stopping can take a few seconds (tracker announce)
             await RunGuardedAsync(() => TorrentEngineService.Instance.PauseAsync(item));
         }
+        UpdateUiState();
     }
 
     private async void RemoveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (TorrentListView.SelectedItem is TorrentItemViewModel item)
-        {
+        if (GetSelectedTorrent() is { } item)
             await PromptRemoveTorrentAsync(item);
-        }
     }
 
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
     {
-        if (TorrentListView.SelectedItem is TorrentItemViewModel item)
-        {
+        if (GetSelectedTorrent() is { } item)
             OpenContainingFolder(item);
-        }
     }
 
     private async void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_dialogOpen) return;
         var dialogContent = new SettingsDialogContent(this);
         var dialog = new ContentDialog
         {
-            Title = "Preferences",
+            Title = "Settings",
             Content = dialogContent,
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
@@ -268,12 +431,13 @@ public sealed partial class MainWindow : Window
         };
         dialog.PrimaryButtonClick += (_, args) => args.Cancel = !dialogContent.Validate();
 
-        var result = await dialog.ShowAsync();
+        var result = await ShowDialogAsync(dialog);
         if (result == ContentDialogResult.Primary)
         {
             try
             {
                 await dialogContent.SaveSettingsAsync();
+                ShowStatusMessage("Settings saved");
             }
             catch (Exception ex)
             {
@@ -283,6 +447,8 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    // ---- List & details ----
+
     private void TorrentListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         _selectedTorrent = TorrentListView.SelectedItem as TorrentItemViewModel;
@@ -290,25 +456,35 @@ public sealed partial class MainWindow : Window
         {
             FilesListView.ItemsSource = _selectedTorrent.Files;
             UpdateDetailsPanel(_selectedTorrent);
-            DetailsPanel.Visibility = Visibility.Visible;
-            DetailsRow.Height = new GridLength(220);
         }
         else
         {
             FilesListView.ItemsSource = null;
-            DetailsPanel.Visibility = Visibility.Collapsed;
-            DetailsRow.Height = new GridLength(0);
         }
+        SetDetailsVisible(!_detailsHidden);
         UpdateCommandStates();
     }
 
     private void TorrentListView_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Delete && GetSelectedTorrent() is { } item)
+        if (GetSelectedTorrent() is not { } item) return;
+        switch (e.Key)
         {
-            e.Handled = true;
-            _ = PromptRemoveTorrentAsync(item);
+            case VirtualKey.Delete:
+                e.Handled = true;
+                _ = PromptRemoveTorrentAsync(item);
+                break;
+            case VirtualKey.Enter:
+                e.Handled = true;
+                if (_detailsHidden) SetDetailsVisible(true); else OpenContainingFolder(item);
+                break;
         }
+    }
+
+    private void TorrentListView_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is TorrentItemViewModel item)
+            OpenContainingFolder(item);
     }
 
     private async void FileIncluded_Click(object sender, RoutedEventArgs e)
@@ -319,9 +495,11 @@ public sealed partial class MainWindow : Window
             if (!include && torrent.Files.Count(f => f.IsIncluded) <= 1)
             {
                 box.IsChecked = true; // keep at least one file; pausing is the way to download nothing
+                ShowStatusMessage("At least one file must stay selected. Pause the torrent to download nothing.");
                 return;
             }
             await RunGuardedAsync(() => TorrentEngineService.Instance.SetFileIncludedAsync(torrent, file, include));
+            box.IsChecked = file.IsIncluded; // undo the tick if the engine refused it
         }
     }
 
@@ -337,7 +515,7 @@ public sealed partial class MainWindow : Window
     private void DetailsSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
         bool files = sender.SelectedItem == FilesTabItem;
-        FilesListView.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
+        FilesTab.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
         GeneralInfoPanel.Visibility = files ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -345,22 +523,40 @@ public sealed partial class MainWindow : Window
 
     private TorrentItemViewModel? GetSelectedTorrent() => TorrentListView.SelectedItem as TorrentItemViewModel;
 
+    // Only offer what makes sense for this torrent right now.
+    private void TorrentContextMenu_Opening(object sender, object e)
+    {
+        var item = GetSelectedTorrent();
+        bool any = item != null;
+        ContextResumeItem.IsEnabled = any && CanResume(item!);
+        ContextForceStartItem.IsEnabled = any && (CanResume(item!) || item!.IsQueued);
+        ContextPauseItem.IsEnabled = any && CanPause(item!);
+        ContextOpenFolderItem.IsEnabled = any;
+        ContextCopyMagnetItem.IsEnabled = any;
+        ContextCopyHashItem.IsEnabled = any;
+        ContextRemoveItem.IsEnabled = any;
+        ContextRemoveWithDataItem.IsEnabled = any;
+    }
+
     private async void ContextResume_Click(object sender, RoutedEventArgs e)
     {
         if (GetSelectedTorrent() is { } item)
             await RunGuardedAsync(() => TorrentEngineService.Instance.StartAsync(item));
+        UpdateUiState();
     }
 
     private async void ContextForceStart_Click(object sender, RoutedEventArgs e)
     {
         if (GetSelectedTorrent() is { } item)
             await RunGuardedAsync(() => TorrentEngineService.Instance.StartAsync(item, force: true));
+        UpdateUiState();
     }
 
     private async void ContextPause_Click(object sender, RoutedEventArgs e)
     {
         if (GetSelectedTorrent() is { } item)
             await RunGuardedAsync(() => TorrentEngineService.Instance.PauseAsync(item));
+        UpdateUiState();
     }
 
     private void ContextOpenFolder_Click(object sender, RoutedEventArgs e)
@@ -374,15 +570,23 @@ public sealed partial class MainWindow : Window
         if (GetSelectedTorrent() is { } item)
         {
             string? magnet = item.MagnetUri ?? item.Manager.MagnetLink?.ToV1String();
-            if (!string.IsNullOrEmpty(magnet))
-                CopyToClipboard(magnet);
+            if (string.IsNullOrEmpty(magnet))
+            {
+                ShowStatusMessage("This torrent has no magnet link");
+                return;
+            }
+            CopyToClipboard(magnet);
+            ShowStatusMessage("Magnet link copied");
         }
     }
 
     private void ContextCopyHash_Click(object sender, RoutedEventArgs e)
     {
         if (GetSelectedTorrent() is { } item && !string.IsNullOrEmpty(item.InfoHash))
+        {
             CopyToClipboard(item.InfoHash);
+            ShowStatusMessage("Info hash copied");
+        }
     }
 
     private async void ContextRemove_Click(object sender, RoutedEventArgs e)
@@ -409,6 +613,7 @@ public sealed partial class MainWindow : Window
             e.AcceptedOperation = DataPackageOperation.Copy;
             e.DragUIOverride.Caption = "Add to MinTorrent";
             e.DragUIOverride.IsCaptionVisible = true;
+            DropOverlay.Visibility = Visibility.Visible;
         }
         else
         {
@@ -416,42 +621,53 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void Grid_DragLeave(object sender, DragEventArgs e) => DropOverlay.Visibility = Visibility.Collapsed;
+
     private async void Grid_Drop(object sender, DragEventArgs e)
     {
+        DropOverlay.Visibility = Visibility.Collapsed;
+        if (_showingOptimizer) ShowOptimizer(false);
+
         if (!e.DataView.Contains(StandardDataFormats.StorageItems) && e.DataView.Contains(StandardDataFormats.Text))
         {
             var text = (await e.DataView.GetTextAsync()).Trim();
             if (text.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
-            {
-                try { await TorrentEngineService.Instance.AddMagnetAsync(text); }
-                catch (Exception ex) { await ShowErrorDialogAsync("Failed to add magnet link", ex.Message); }
-                UpdateUiState();
-            }
+                await AddMagnetAsync(text);
+            else
+                ShowStatusMessage("That text isn't a magnet link");
             return;
         }
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
 
         var items = await e.DataView.GetStorageItemsAsync();
-        foreach (var item in items)
+        var torrents = items.OfType<StorageFile>()
+            .Where(f => f.FileType.Equals(".torrent", StringComparison.OrdinalIgnoreCase))
+            .Select(f => f.Path)
+            .ToList();
+        if (torrents.Count == 0)
         {
-            if (item is StorageFile file && file.FileType.Equals(".torrent", StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    await TorrentEngineService.Instance.AddTorrentFileAsync(file.Path);
-                }
-                catch (Exception ex)
-                {
-                    await ShowErrorDialogAsync($"Error adding {file.Name}", ex.Message);
-                }
-            }
+            ShowStatusMessage("Only .torrent files can be dropped here");
+            return;
         }
-        UpdateUiState();
+        await AddTorrentFilesAsync(torrents);
+        if (torrents.Count < items.Count)
+            ShowStatusMessage($"Skipped {items.Count - torrents.Count} item(s) that aren't .torrent files");
     }
 
     #endregion
 
     #region Helpers
+
+    private void ShowStatusMessage(string message)
+    {
+        StatusMessageText.Text = message;
+        ToolTipService.SetToolTip(StatusMessageText, message);
+        _statusMessageTimer.Stop();
+        _statusMessageTimer.Start();
+        // Screen readers announce it without moving focus.
+        if (FrameworkElementAutomationPeer.FromElement(StatusMessageText) is { } peer)
+            peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    }
 
     private static void CopyToClipboard(string text)
     {
@@ -460,54 +676,84 @@ public sealed partial class MainWindow : Window
         Clipboard.SetContent(package);
     }
 
+    /// <summary>Opens Explorer with the torrent's file or folder selected, or the save folder if nothing is on disk yet.</summary>
     private void OpenContainingFolder(TorrentItemViewModel item)
     {
         try
         {
-            var path = item.SaveDirectory;
-            if (Directory.Exists(path))
+            if (TorrentEngineService.GetContentPath(item) is { } content)
             {
-                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{content}\"") { UseShellExecute = true });
+                return;
             }
+            if (Directory.Exists(item.SaveDirectory))
+            {
+                Process.Start(new ProcessStartInfo { FileName = item.SaveDirectory, UseShellExecute = true });
+                return;
+            }
+            ShowStatusMessage($"The folder {item.SaveDirectory} doesn't exist (yet)");
         }
         catch (Exception ex)
         {
-            _ = ShowErrorDialogAsync("Cannot open folder", ex.Message);
+            _ = ShowErrorDialogAsync("Can't open the folder", ex.Message);
         }
     }
 
     private async Task PromptRemoveTorrentAsync(TorrentItemViewModel item, bool deleteFilesByDefault = false)
     {
+        if (_dialogOpen) return;
         var checkContent = new CheckBox
         {
-            Content = "Also delete downloaded files from disk",
+            Content = "Also delete the downloaded files",
             IsChecked = deleteFilesByDefault
+        };
+        var warning = new TextBlock
+        {
+            Text = "The files will be deleted permanently, not moved to the Recycle Bin.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemFillColorCriticalBrush"],
+            Visibility = deleteFilesByDefault ? Visibility.Visible : Visibility.Collapsed,
         };
 
         var dialog = new ContentDialog
         {
-            Title = "Remove Torrent",
+            Title = "Remove torrent?",
             Content = new StackPanel
             {
                 Spacing = 12,
                 Children =
                 {
-                    new TextBlock { Text = $"Are you sure you want to remove '{item.Name}' from MinTorrent?", TextWrapping = TextWrapping.Wrap },
-                    checkContent
+                    new TextBlock { Text = $"'{item.Name}' will be removed from MinTorrent.", TextWrapping = TextWrapping.Wrap },
+                    checkContent,
+                    warning,
                 }
             },
-            PrimaryButtonText = "Remove",
+            PrimaryButtonText = deleteFilesByDefault ? "Remove and delete" : "Remove",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = Content.XamlRoot
         };
+        checkContent.Checked += (_, _) => { warning.Visibility = Visibility.Visible; dialog.PrimaryButtonText = "Remove and delete"; };
+        checkContent.Unchecked += (_, _) => { warning.Visibility = Visibility.Collapsed; dialog.PrimaryButtonText = "Remove"; };
 
-        var result = await dialog.ShowAsync();
+        var result = await ShowDialogAsync(dialog);
         if (result == ContentDialogResult.Primary)
         {
             bool deleteData = checkContent.IsChecked ?? false;
+            string name = item.Name;
+            int index = TorrentEngineService.Instance.Torrents.IndexOf(item);
             await RunGuardedAsync(() => TorrentEngineService.Instance.RemoveAsync(item, deleteData));
             UpdateUiState();
+            if (TorrentEngineService.Instance.Torrents.Contains(item)) return; // failed; the error was already shown
+
+            // Keep a selection nearby so the keyboard user can carry on.
+            var list = TorrentEngineService.Instance.Torrents;
+            if (list.Count > 0 && index >= 0)
+            {
+                TorrentListView.SelectedItem = list[Math.Min(index, list.Count - 1)];
+                TorrentListView.Focus(FocusState.Programmatic);
+            }
+            ShowStatusMessage(deleteData ? $"Removed '{name}' and deleted its files" : $"Removed '{name}'");
         }
     }
 
@@ -523,23 +769,46 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>WinUI allows one ContentDialog at a time; a second ShowAsync throws.</summary>
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
+    {
+        if (_dialogOpen) return ContentDialogResult.None;
+        _dialogOpen = true;
+        try
+        {
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+        }
+    }
+
     private async Task ShowErrorDialogAsync(string title, string message)
     {
         var dialog = new ContentDialog
         {
             Title = title,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+            Content = new ScrollViewer
+            {
+                Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            },
             CloseButtonText = "OK",
+            DefaultButton = ContentDialogButton.Close,
             XamlRoot = Content.XamlRoot
         };
         try
         {
-            await dialog.ShowAsync();
+            if (_dialogOpen)
+            {
+                ShowStatusMessage($"{title}: {message}");
+                return;
+            }
+            await ShowDialogAsync(dialog);
         }
         catch (Exception)
         {
-            // Another dialog is already open; WinUI allows only one at a time.
-            Debug.WriteLine($"{title}: {message}");
+            ShowStatusMessage($"{title}: {message}");
         }
     }
 
@@ -548,8 +817,10 @@ public sealed partial class MainWindow : Window
         if (_shutdownComplete) return;
 
         args.Cancel = true;
+        _closing = true;
         sender.Hide();
         _updateTimer.Stop();
+        _statusMessageTimer.Stop();
         Optimizer.CancelWork();
         try
         {

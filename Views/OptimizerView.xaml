@@ -13,7 +13,7 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Button x:Name="BackButton" Click="BackButton_Click" VerticalAlignment="Center"
-                        ToolTipService.ToolTip="Back to torrents" AutomationProperties.Name="Back to torrents"
+                        ToolTipService.ToolTip="Back to torrents (Esc)" AutomationProperties.Name="Back to torrents"
                         Background="Transparent" BorderThickness="0" Padding="8">
                     <FontIcon Glyph="&#xE72B;" FontSize="14" />
                 </Button>
@@ -46,7 +46,7 @@
                     </Grid>
 
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                        <TextBlock x:Name="SummaryTitle" Text="Checking…" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <TextBlock x:Name="SummaryTitle" Text="Checking…" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="SummaryDetail" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
@@ -59,20 +59,43 @@
                                 <TextBlock Text="Optimize automatically" />
                             </StackPanel>
                         </Button>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="SpeedTestButton" Click="SpeedTestButton_Click" Content="Run speed test" />
-                            <Button x:Name="RescanButton" Click="RescanButton_Click" ToolTipService.ToolTip="Check again"
-                                    AutomationProperties.Name="Check again">
+                        <!-- Same height for both, the icon button square, right edge flush with Optimize above -->
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="SpeedTestButton" Click="SpeedTestButton_Click" HorizontalAlignment="Stretch">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xEC4A;" FontSize="14" />
+                                    <TextBlock Text="Run speed test" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="RescanButton" Grid.Column="1" Click="RescanButton_Click" ToolTipService.ToolTip="Check again"
+                                    AutomationProperties.Name="Check again"
+                                    Width="34"
+                                    VerticalAlignment="Stretch" Padding="0"
+                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                 <FontIcon Glyph="&#xE72C;" FontSize="14" />
                             </Button>
-                        </StackPanel>
+                        </Grid>
                     </StackPanel>
 
                     <!-- Live progress while optimizing -->
-                    <StackPanel x:Name="ProgressPanel" Grid.Row="1" Grid.ColumnSpan="3" Spacing="6" Visibility="Collapsed">
-                        <TextBlock x:Name="ProgressText" Text="Measuring…" />
-                        <ProgressBar x:Name="ProgressBarControl" IsIndeterminate="True" />
-                    </StackPanel>
+                    <Grid x:Name="ProgressPanel" Grid.Row="1" Grid.ColumnSpan="3" ColumnSpacing="12" RowSpacing="6" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="ProgressText" Text="Measuring…" AutomationProperties.LiveSetting="Polite" />
+                        <ProgressBar x:Name="ProgressBarControl" Grid.Row="1" IsIndeterminate="True" Maximum="100" VerticalAlignment="Center" />
+                        <Button x:Name="CancelButton" Grid.Column="1" Grid.RowSpan="2" Content="Cancel" Click="CancelButton_Click"
+                                VerticalAlignment="Center" />
+                    </Grid>
                 </Grid>
             </Border>
 

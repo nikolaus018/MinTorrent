@@ -2,11 +2,16 @@
     x:Class="MinTorrent.Dialogs.SettingsDialogContent"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Width="480">
+    Width="500">
 
-    <StackPanel Spacing="24">
+    <!-- ContentDialog doesn't scroll its content, so this does. Right padding keeps fields clear of the scrollbar. -->
+    <ScrollViewer x:Name="SettingsScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Spacing="24" Padding="0,0,20,4">
         <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                    Text="Speed check sets the speed-related values below for your PC and connection automatically." />
+
+        <!-- At the top so a validation error is seen without scrolling -->
+        <InfoBar x:Name="ErrorInfoBar" IsOpen="False" Severity="Error" IsClosable="False" Visibility="Collapsed" />
 
         <!-- Downloads -->
         <StackPanel Spacing="8">
@@ -89,8 +94,8 @@
         <!-- Network -->
         <StackPanel Spacing="12">
             <TextBlock Text="Network" Style="{StaticResource SubtitleTextBlockStyle}" />
-            <NumberBox x:Name="PortNumberBox" Header="Listening port" Minimum="1024" Maximum="65535"
-                       SpinButtonPlacementMode="Compact" Width="200" HorizontalAlignment="Left" />
+            <NumberBox x:Name="PortNumberBox" Header="Listening port (TCP and UDP)" Minimum="1024" Maximum="65535"
+                       SpinButtonPlacementMode="Compact" Width="240" HorizontalAlignment="Left" />
             <ComboBox x:Name="EncryptionComboBox" Header="Protocol encryption" Width="320">
                 <ComboBoxItem Content="Prefer encrypted, allow plain (recommended)" Tag="PreferEncrypted" />
                 <ComboBoxItem Content="Encrypted peers only (fewer peers)" Tag="RequireEncrypted" />
@@ -103,6 +108,18 @@
             <ToggleSwitch x:Name="PublicTrackersToggle" Header="Add public trackers to public torrents" OffContent="Off" OnContent="On" />
         </StackPanel>
 
-        <InfoBar x:Name="ErrorInfoBar" IsOpen="False" Severity="Error" IsClosable="False" />
+        <!-- Default app -->
+        <StackPanel Spacing="8">
+            <TextBlock Text="Default app" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <TextBlock x:Name="DefaultAppStatusText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <Button x:Name="DefaultAppButton" Click="DefaultAppButton_Click">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE71B;" FontSize="14" />
+                    <TextBlock Text="Open magnet links and .torrent files with MinTorrent" TextWrapping="Wrap" />
+                </StackPanel>
+            </Button>
+        </StackPanel>
+
     </StackPanel>
+    </ScrollViewer>
 </UserControl>

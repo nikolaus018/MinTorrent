@@ -34,10 +34,10 @@ public static class SpeedTestService
         DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
     };
 
-    /// <param name="progress">Phase name and live Mbps while measuring.</param>
-    public static async Task<SpeedTestResult> RunAsync(HttpClient http, IProgress<(string phase, double mbps)>? progress, CancellationToken ct)
+    /// <param name="progress">Phase name, live Mbps and overall completion (0-1) while measuring.</param>
+    public static async Task<SpeedTestResult> RunAsync(HttpClient http, IProgress<(string phase, double mbps, double done)>? progress, CancellationToken ct)
     {
-        double down = await MeasureAsync("Download", 8, Window, progress, ct, async (counter, token) =>
+        double down = await MeasureAsync("Download", 0, 8, Window, progress, ct, async (counter, token) =>
         {
             var buffer = new byte[81920];
             while (!token.IsCancellationRequested)
@@ -51,7 +51,7 @@ public static class SpeedTestService
             }
         });
 
-        double up = await MeasureAsync("Upload", 4, Window, progress, ct, async (counter, token) =>
+        double up = await MeasureAsync("Upload", 1, 4, Window, progress, ct, async (counter, token) =>
         {
             while (!token.IsCancellationRequested)
             {
@@ -65,8 +65,8 @@ public static class SpeedTestService
 
     private sealed class Counter { public long Bytes; }
 
-    private static async Task<double> MeasureAsync(string phase, int streams, TimeSpan window,
-        IProgress<(string, double)>? progress, CancellationToken outer, Func<Counter, CancellationToken, Task> worker)
+    private static async Task<double> MeasureAsync(string phase, int phaseIndex, int streams, TimeSpan window,
+        IProgress<(string, double, double)>? progress, CancellationToken outer, Func<Counter, CancellationToken, Task> worker)
     {
         var counter = new Counter();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(outer);
@@ -79,6 +79,8 @@ public static class SpeedTestService
         })).ToArray();
 
         var sw = Stopwatch.StartNew();
+        double phaseLength = (Warmup + window).TotalSeconds;
+        progress?.Report((phase, 0, phaseIndex / 2.0));
         await Task.Delay(Warmup, outer);
         long startBytes = Interlocked.Read(ref counter.Bytes);
         var start = sw.Elapsed;
@@ -89,7 +91,8 @@ public static class SpeedTestService
             await Task.Delay(250, outer);
             var secs = (sw.Elapsed - start).TotalSeconds;
             mbps = (Interlocked.Read(ref counter.Bytes) - startBytes) * 8 / secs / 1_000_000;
-            progress?.Report((phase, mbps));
+            double fraction = Math.Min(1, sw.Elapsed.TotalSeconds / phaseLength);
+            progress?.Report((phase, mbps, (phaseIndex + fraction) / 2.0));
         }
 
         cts.Cancel();

@@ -14,6 +14,7 @@ A modern, sleek, and lightweight BitTorrent client for Windows 10/11 built with 
   - Powered by **MonoTorrent**, supporting BitTorrent v1 & v2, DHT (Distributed Hash Table), Local Peer Discovery (LPD), and UPnP / NAT-PMP port forwarding.
   - Support for opening `.torrent` files and parsing `magnet:` URIs.
   - **Drag and Drop**: Drag any `.torrent` file directly onto the window to begin downloading immediately.
+- **Opens magnet links and .torrent files**: `install.ps1` registers MinTorrent for both (current user, no admin). Clicking a magnet link opens the Add dialog in the running window; a second launch always goes to the window that's already open. If another app is set as default, Settings > Default app shows where to switch.
 - **Torrent Controls**:
   - Resume, pause, and stop torrents.
   - Remove torrent with the option to keep or delete downloaded data files from disk.
@@ -48,22 +49,23 @@ A modern, sleek, and lightweight BitTorrent client for Windows 10/11 built with 
 ```text
 MinTorrent/
 ├── MinTorrent.csproj              # Unpackaged WinUI 3 .NET 8 project
-├── app.manifest                   # High-DPI and Windows 10/11 compatibility manifest
-├── App.xaml / App.xaml.cs         # Application entry point and WinUI activation
-├── MainWindow.xaml / .xaml.cs     # Main UI: Toolbar, Empty State, List, SelectorBar details, Status bar
-├── Models/
-│   ├── AppSettings.cs             # Application configuration model
-│   ├── TorrentFileItem.cs         # File entry view model with individual progress
-│   └── TorrentItemViewModel.cs    # Rich observable view model wrapping TorrentManager
+├── Program.cs                     # Single instance: a second launch hands its magnet/.torrent to the open window
+├── App.xaml / App.xaml.cs         # Application startup and activation
+├── MainWindow.xaml / .xaml.cs     # Toolbar, torrent list, details panel, drag & drop, status bar
+├── install.ps1                    # Builds and installs for the current user, registers magnet/.torrent
+├── Assets/                        # App icon (make-icon.ps1 regenerates it)
+├── Models/                        # Settings model, torrent and file view models
 ├── Services/
-│   ├── SettingsService.cs         # Persistent settings manager in LocalAppData
-│   └── TorrentEngineService.cs    # Core MonoTorrent ClientEngine coordinator
-├── Helpers/
-│   ├── FormatHelper.cs            # Human-readable formatters (bytes, speeds, timespans)
-│   └── WindowHelper.cs            # Win32 HWND interop & picker initializers
-└── Dialogs/
-    ├── AddMagnetDialogContent.xaml / .cs  # Modern ContentDialog for magnet links
-    └── SettingsDialogContent.xaml / .cs   # Preferences dialog (paths, ports, limits)
+│   ├── TorrentEngineService.cs    # MonoTorrent engine: add/remove, queue, persistence
+│   ├── OptimizerService.cs        # Speed check: evaluates and fixes settings
+│   ├── SpeedTestService.cs        # Line speed test against speed.cloudflare.com
+│   ├── SystemProbe.cs             # Reads disk, network, firewall facts
+│   ├── PublicTrackerService.cs    # Extra public tracker list
+│   ├── FileAssociationService.cs  # Opens magnet links / .torrent files with MinTorrent
+│   └── SettingsService.cs         # settings.json in %LOCALAPPDATA%\MinTorrent
+├── Views/OptimizerView.xaml       # Speed check page
+├── Dialogs/                       # Add magnet and Settings dialogs
+└── Helpers/                       # Formatting, converters, window interop (DPI, minimum size)
 ```
 
 ---
@@ -73,6 +75,10 @@ MinTorrent/
 ### Prerequisites
 - Windows 10 (version 1809 / build 17763 or higher) or Windows 11.
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+
+### Install
+Download `MinTorrent-*-win-x64.zip` from Releases, unzip it anywhere and run `MinTorrent.exe` (no .NET install needed).
+To make magnet links and .torrent files open in it, use **Settings > Default app**. Or build and install from source with `.\install.ps1`.
 
 ### Build from Terminal
 ```powershell

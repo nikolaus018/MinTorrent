@@ -8,8 +8,7 @@ public static class FormatHelper
 
     public static string FormatBytes(long bytes)
     {
-        if (bytes < 0) return "0 B";
-        if (bytes == 0) return "0 B";
+        if (bytes < 1024) return bytes <= 0 ? "0 B" : $"{bytes} B";
 
         int place = Convert.ToInt32(Math.Floor(Math.Log(bytes, 1024)));
         if (place >= SizeSuffixes.Length)

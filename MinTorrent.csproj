@@ -14,7 +14,18 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.0.0</Version>
+    <Product>MinTorrent</Product>
+    <Description>Minimal torrent client for Windows</Description>
+    <ApplicationIcon>Assets\MinTorrent.ico</ApplicationIcon>
+    <!-- Program.cs has its own Main, so a second launch (magnet link, .torrent file) goes to the running window. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\MinTorrent.ico" CopyToOutputDirectory="PreserveNewest" />
+    <None Remove="Assets\make-icon.ps1;Assets\MinTorrent-256.png" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.241114003" />

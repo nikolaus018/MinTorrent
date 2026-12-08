@@ -284,7 +284,7 @@ public static class SystemProbe
             });
             if (proc == null) return false;
             await proc.WaitForExitAsync();
-            return true;
+            return proc.ExitCode == 0; // exit code of the last command: adding the allow rule
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) // ERROR_CANCELLED: UAC declined
         {

@@ -25,6 +25,9 @@ public sealed partial class OptimizerView : UserControl
     public OptimizerView()
     {
         InitializeComponent();
+        var s = SettingsService.Instance.Current;
+        if (s.MeasuredDownloadMbps is > 0) ManualDownBox.Value = s.MeasuredDownloadMbps.Value;
+        if (s.MeasuredUploadMbps is > 0) ManualUpBox.Value = s.MeasuredUploadMbps.Value;
     }
 
     /// <summary>Re-reads the environment and redraws the checks.</summary>
@@ -40,17 +43,19 @@ public sealed partial class OptimizerView : UserControl
     {
         var scored = checks.Where(c => c.Status != CheckStatus.Info).ToList();
         int good = scored.Count(c => c.Status == CheckStatus.Good);
-        int fixable = checks.Count(c => c.CanFix);
-        int manual = checks.Count(c => c.Status is CheckStatus.Warning or CheckStatus.Problem && !c.CanFix);
+        int fixable = checks.Count(c => c.Actionable);
+        int manual = checks.Count(c => c.Status is CheckStatus.Warning or CheckStatus.Problem && !c.Actionable);
         int pct = scored.Count == 0 ? 0 : (int)Math.Round(100.0 * good / scored.Count);
 
         ScoreRing.Value = pct;
+        ScoreRing.Foreground = (Brush)Application.Current.Resources[pct >= 80 ? "SystemFillColorSuccessBrush"
+            : pct >= 50 ? "SystemFillColorCautionBrush" : "SystemFillColorCriticalBrush"];
         ScoreText.Text = $"{pct}";
         AutomationProperties.SetName(ScoreRing, $"Optimization score {pct} percent");
 
         SummaryTitle.Text = fixable == 0 && manual == 0
             ? "Optimized for this PC"
-            : fixable > 0 ? $"{fixable} setting{(fixable == 1 ? "" : "s")} can be faster" : "Settings are optimal";
+            : fixable > 0 ? $"{fixable} thing{(fixable == 1 ? "" : "s")} can be faster" : "MinTorrent's settings are optimal";
         SummaryDetail.Text = $"{good} of {scored.Count} checks are optimal." +
             (fixable > 0 ? " 'Optimize automatically' measures your line and fixes them all in one go." : "") +
             (manual > 0 ? $" {manual} need{(manual == 1 ? "s" : "")} a change outside MinTorrent (see below)." : "");
@@ -112,16 +117,21 @@ public sealed partial class OptimizerView : UserControl
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
 
-        if (check.CanFix)
+        if (check.Actionable)
         {
             var button = new Button
             {
-                Content = check.NeedsAdmin ? "Fix (admin)" : "Fix",
+                Content = check.RunsSpeedTest ? "Run test" : check.NeedsAdmin ? "Fix (admin)" : "Fix",
                 VerticalAlignment = VerticalAlignment.Center,
                 MinWidth = 72,
             };
-            AutomationProperties.SetName(button, $"Fix {check.Title}");
-            button.Click += async (_, _) => await RunFixAsync(check);
+            if (check.NeedsAdmin) ToolTipService.SetToolTip(button, "Windows will ask for administrator permission");
+            AutomationProperties.SetName(button, check.RunsSpeedTest ? "Run speed test" : $"Fix {check.Title}");
+            button.Click += async (_, _) =>
+            {
+                if (check.RunsSpeedTest) await RunSpeedTestAsync();
+                else await RunFixAsync(check);
+            };
             Grid.SetColumn(button, 2);
             grid.Children.Add(button);
         }
@@ -168,7 +178,9 @@ public sealed partial class OptimizerView : UserControl
         });
     }
 
-    private async void SpeedTestButton_Click(object sender, RoutedEventArgs e)
+    private async void SpeedTestButton_Click(object sender, RoutedEventArgs e) => await RunSpeedTestAsync();
+
+    private async Task RunSpeedTestAsync()
     {
         await RunBusyAsync("Preparing speed test…", async ct =>
         {
@@ -202,11 +214,11 @@ public sealed partial class OptimizerView : UserControl
     {
         ProgressText.Text = "Pausing torrent traffic for the test…";
         ProgressBarControl.IsIndeterminate = true;
-        var progress = new Progress<(string phase, double mbps)>(p =>
+        var progress = new Progress<(string phase, double mbps, double done)>(p =>
         {
-            ProgressText.Text = $"{p.phase} speed: {p.mbps:F1} Mbps";
+            ProgressText.Text = p.mbps > 0 ? $"Testing {p.phase.ToLowerInvariant()} speed: {p.mbps:F1} Mbps" : $"Testing {p.phase.ToLowerInvariant()} speed…";
             ProgressBarControl.IsIndeterminate = false;
-            ProgressBarControl.Value = Math.Min(100, p.mbps / Math.Max(1, (p.phase == "Download" ? 1000 : 200)) * 100);
+            ProgressBarControl.Value = Math.Clamp(p.done * 100, 0, 100);
         });
 
         try
@@ -241,7 +253,8 @@ public sealed partial class OptimizerView : UserControl
         if (_busy) return;
         _busy = true;
         _cts = new CancellationTokenSource();
-        OptimizeButton.IsEnabled = SpeedTestButton.IsEnabled = RescanButton.IsEnabled = false;
+        SetControlsEnabled(false);
+        ResultInfoBar.IsOpen = false;
         ProgressPanel.Visibility = Visibility.Visible;
         ProgressText.Text = status;
         ProgressBarControl.IsIndeterminate = true;
@@ -261,11 +274,40 @@ public sealed partial class OptimizerView : UserControl
         {
             try { await RefreshAsync(); } catch { }
             ProgressPanel.Visibility = Visibility.Collapsed;
-            OptimizeButton.IsEnabled = SpeedTestButton.IsEnabled = RescanButton.IsEnabled = true;
+            SetControlsEnabled(true);
             _cts.Dispose();
             _cts = null;
             _busy = false;
         }
+    }
+
+    // While something runs, nothing else on the page can start (a Fix click would otherwise be silently ignored).
+    private void SetControlsEnabled(bool enabled)
+    {
+        OptimizeButton.IsEnabled = SpeedTestButton.IsEnabled = RescanButton.IsEnabled = enabled;
+        ChecksPanel.IsHitTestVisible = enabled;
+        ChecksPanel.Opacity = enabled ? 1 : 0.6;
+        foreach (var button in FindButtons(ChecksPanel)) button.IsEnabled = enabled;
+        ManualExpander.IsEnabled = enabled;
+        CancelButton.IsEnabled = true;
+    }
+
+    private static IEnumerable<Button> FindButtons(DependencyObject root)
+    {
+        int n = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is Button b) yield return b;
+            else foreach (var inner in FindButtons(child)) yield return inner;
+        }
+    }
+
+    private void CancelButton_Click(object sender, RoutedEventArgs e)
+    {
+        CancelButton.IsEnabled = false;
+        ProgressText.Text = "Stopping…";
+        _cts?.Cancel();
     }
 
     private void ShowResult(InfoBarSeverity severity, string title, string message)

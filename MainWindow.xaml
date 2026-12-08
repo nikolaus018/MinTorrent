@@ -10,7 +10,7 @@
         <MicaBackdrop Kind="Base" />
     </Window.SystemBackdrop>
 
-    <Grid>
+    <Grid x:Name="RootGrid" SizeChanged="RootGrid_SizeChanged">
         <Grid.RowDefinitions>
             <!-- Custom TitleBar -->
             <RowDefinition Height="40" />
@@ -34,30 +34,32 @@
 
         <!-- Command Toolbar -->
         <Border Grid.Row="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="12,6">
-            <Grid>
+            <Grid ColumnSpacing="6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Orientation="Horizontal" Spacing="6" Grid.Column="0">
-                    <Button x:Name="AddFileButton" Click="AddFileButton_Click" ToolTipService.ToolTip="Add .torrent file (Ctrl+O)">
+                    <Button x:Name="AddFileButton" Click="AddFileButton_Click" ToolTipService.ToolTip="Add .torrent files (Ctrl+O)"
+                            AutomationProperties.Name="Add torrent file">
                         <Button.KeyboardAccelerators>
                             <KeyboardAccelerator Modifiers="Control" Key="O" />
                         </Button.KeyboardAccelerators>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE710;" FontSize="14" />
-                            <TextBlock Text="Add File" />
+                            <TextBlock x:Name="AddFileLabel" Text="Add File" />
                         </StackPanel>
                     </Button>
 
-                    <Button x:Name="AddMagnetButton" Click="AddMagnetButton_Click" ToolTipService.ToolTip="Add magnet link (Ctrl+U)">
+                    <Button x:Name="AddMagnetButton" Click="AddMagnetButton_Click" ToolTipService.ToolTip="Add magnet link (Ctrl+U)"
+                            AutomationProperties.Name="Add magnet link">
                         <Button.KeyboardAccelerators>
                             <KeyboardAccelerator Modifiers="Control" Key="U" />
                         </Button.KeyboardAccelerators>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE71B;" FontSize="14" />
-                            <TextBlock Text="Add Magnet" />
+                            <TextBlock x:Name="AddMagnetLabel" Text="Add Magnet" />
                         </StackPanel>
                     </Button>
 
@@ -75,24 +77,26 @@
                         <FontIcon Glyph="&#xE74D;" FontSize="14" />
                     </Button>
 
-                    <Button x:Name="OpenFolderButton" Click="OpenFolderButton_Click" ToolTipService.ToolTip="Open containing folder" AutomationProperties.Name="Open containing folder" IsEnabled="False">
+                    <Button x:Name="OpenFolderButton" Click="OpenFolderButton_Click" ToolTipService.ToolTip="Show in folder" AutomationProperties.Name="Show in folder" IsEnabled="False">
                         <FontIcon Glyph="&#xE838;" FontSize="14" />
                     </Button>
                 </StackPanel>
 
                 <StackPanel Orientation="Horizontal" Spacing="6" Grid.Column="1">
-                    <Button x:Name="SpeedCheckButton" Click="SpeedCheckButton_Click" ToolTipService.ToolTip="Check and tune for top speed">
+                    <Button x:Name="SpeedCheckButton" Click="SpeedCheckButton_Click" ToolTipService.ToolTip="Check and tune for top speed"
+                            AutomationProperties.Name="Speed check">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xEC4A;" FontSize="14" />
-                            <TextBlock Text="Speed check" />
+                            <TextBlock x:Name="SpeedCheckLabel" Text="Speed check" />
                             <InfoBadge x:Name="IssueBadge" Visibility="Collapsed" VerticalAlignment="Center"
                                        Style="{StaticResource CautionValueInfoBadgeStyle}" />
                         </StackPanel>
                     </Button>
-                    <Button x:Name="SettingsButton" Click="SettingsButton_Click" ToolTipService.ToolTip="Settings">
+                    <Button x:Name="SettingsButton" Click="SettingsButton_Click" ToolTipService.ToolTip="Settings"
+                            AutomationProperties.Name="Settings">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE713;" FontSize="14" />
-                            <TextBlock Text="Settings" />
+                            <TextBlock x:Name="SettingsLabel" Text="Settings" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
@@ -110,24 +114,27 @@
         </InfoBar>
 
         <!-- Main Content Area -->
-        <Grid x:Name="MainContentGrid" Grid.Row="3" AllowDrop="True" DragOver="Grid_DragOver" Drop="Grid_Drop">
+        <Grid x:Name="MainContentGrid" Grid.Row="3" AllowDrop="True"
+              DragEnter="Grid_DragOver" DragOver="Grid_DragOver" DragLeave="Grid_DragLeave" Drop="Grid_Drop">
             <!-- Empty State -->
             <StackPanel x:Name="EmptyStatePanel"
-                        VerticalAlignment="Center" 
-                        HorizontalAlignment="Center" 
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
                         Spacing="16"
+                        Padding="24"
                         Visibility="Visible">
-                <Border Width="80" Height="80" 
-                        CornerRadius="40" 
-                        Background="{ThemeResource LayerFillColorDefaultBrush}" 
+                <Border Width="80" Height="80"
+                        CornerRadius="40"
+                        Background="{ThemeResource LayerFillColorDefaultBrush}"
                         HorizontalAlignment="Center">
                     <FontIcon Glyph="&#xE896;" FontSize="36" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
-                <TextBlock Text="No active torrents" 
-                           Style="{StaticResource SubtitleTextBlockStyle}" 
+                <TextBlock Text="No torrents yet"
+                           Style="{StaticResource SubtitleTextBlockStyle}"
                            HorizontalAlignment="Center" />
-                <TextBlock Text="Drop a .torrent file here, or use the buttons below." 
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" 
+                <TextBlock Text="Drop a .torrent file or a magnet link here, or choose one below."
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextWrapping="Wrap" TextAlignment="Center"
                            HorizontalAlignment="Center" />
                 <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
                     <Button Style="{StaticResource AccentButtonStyle}" Click="AddFileButton_Click">
@@ -139,7 +146,7 @@
                     <Button Click="AddMagnetButton_Click">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE71B;" FontSize="14" />
-                            <TextBlock Text="Add Magnet Link" />
+                            <TextBlock Text="Add magnet link" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
@@ -149,58 +156,63 @@
             <Grid x:Name="TorrentContentGrid" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" />
-                    <RowDefinition Height="Auto" />
                     <RowDefinition x:Name="DetailsRow" Height="0" />
                 </Grid.RowDefinitions>
 
                 <!-- Torrent List -->
-                <ListView x:Name="TorrentListView" 
+                <ListView x:Name="TorrentListView"
                           Grid.Row="0"
                           SelectionMode="Single"
                           SelectionChanged="TorrentListView_SelectionChanged"
                           RightTapped="TorrentListView_RightTapped"
+                          DoubleTapped="TorrentListView_DoubleTapped"
                           KeyDown="TorrentListView_KeyDown"
+                          AutomationProperties.Name="Torrents"
                           Padding="12,8">
                     <ListView.ContextFlyout>
-                        <MenuFlyout>
-                            <MenuFlyoutItem Text="Resume" Click="ContextResume_Click">
+                        <MenuFlyout x:Name="TorrentContextMenu" Opening="TorrentContextMenu_Opening">
+                            <MenuFlyoutItem x:Name="ContextResumeItem" Text="Resume" Click="ContextResume_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE768;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="Force start (skip queue)" Click="ContextForceStart_Click">
+                            <MenuFlyoutItem x:Name="ContextForceStartItem" Text="Force start (skip queue)" Click="ContextForceStart_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE945;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="Pause" Click="ContextPause_Click">
+                            <MenuFlyoutItem x:Name="ContextPauseItem" Text="Pause" Click="ContextPause_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE769;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="Open Containing Folder" Click="ContextOpenFolder_Click">
+                            <MenuFlyoutItem x:Name="ContextOpenFolderItem" Text="Show in folder" Click="ContextOpenFolder_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE838;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="Copy Magnet Link" Click="ContextCopyMagnet_Click">
+                            <MenuFlyoutItem x:Name="ContextCopyMagnetItem" Text="Copy magnet link" Click="ContextCopyMagnet_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE71B;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="Copy Info Hash" Click="ContextCopyHash_Click">
+                            <MenuFlyoutItem x:Name="ContextCopyHashItem" Text="Copy info hash" Click="ContextCopyHash_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE8C8;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="Remove Torrent" Click="ContextRemove_Click">
+                            <MenuFlyoutItem x:Name="ContextRemoveItem" Text="Remove torrent" Click="ContextRemove_Click">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE711;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem x:Name="ContextRemoveWithDataItem" Text="Remove and delete files" Click="ContextRemoveWithData_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE74D;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="Remove and Delete Files" Click="ContextRemoveWithData_Click" />
                         </MenuFlyout>
                     </ListView.ContextFlyout>
                     <ListView.ItemContainerStyle>
@@ -231,73 +243,73 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
 
-                                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" 
-                                                   FontWeight="SemiBold" 
-                                                   FontSize="14" 
-                                                   TextTrimming="CharacterEllipsis" 
-                                                   VerticalAlignment="Center" 
+                                        <TextBlock Text="{x:Bind Name, Mode=OneWay}"
+                                                   FontWeight="SemiBold"
+                                                   FontSize="14"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}"
+                                                   VerticalAlignment="Center"
                                                    Grid.Column="0" />
 
                                         <!-- Status Badge -->
-                                        <Border Grid.Column="1" 
-                                                Background="{x:Bind StatusBrush, Mode=OneWay}" 
-                                                CornerRadius="10" 
-                                                Padding="10,2" 
-                                                VerticalAlignment="Center" 
-                                                Margin="8,0,0,0"
-                                                ToolTipService.ToolTip="{x:Bind ErrorText, Mode=OneWay}">
-                                            <TextBlock Text="{x:Bind StateText, Mode=OneWay}" 
-                                                       FontSize="11" 
-                                                       FontWeight="Medium" 
+                                        <Border Grid.Column="1"
+                                                Background="{x:Bind StatusBrush, Mode=OneWay}"
+                                                CornerRadius="10"
+                                                Padding="10,2"
+                                                VerticalAlignment="Center"
+                                                Margin="8,0,0,0">
+                                            <TextBlock Text="{x:Bind StateText, Mode=OneWay}"
+                                                       FontSize="11"
+                                                       FontWeight="Medium"
                                                        Foreground="White" />
                                         </Border>
                                     </Grid>
 
                                     <!-- Middle Row: Progress Bar -->
-                                    <ProgressBar Grid.Row="1" 
-                                                 Value="{x:Bind Progress, Mode=OneWay}" 
-                                                 Maximum="100" 
-                                                 Height="6" 
+                                    <ProgressBar Grid.Row="1"
+                                                 Value="{x:Bind Progress, Mode=OneWay}"
+                                                 Maximum="100"
+                                                 Height="6"
                                                  CornerRadius="3" />
 
                                     <!-- Bottom Row: Metrics Strip -->
-                                    <Grid Grid.Row="2">
+                                    <Grid Grid.Row="2" ColumnSpacing="12">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
 
                                         <!-- Progress and Size -->
                                         <StackPanel Orientation="Horizontal" Spacing="8" Grid.Column="0">
-                                            <TextBlock Text="{x:Bind FormattedProgress, Mode=OneWay}" 
-                                                       FontWeight="SemiBold" 
+                                            <TextBlock Text="{x:Bind FormattedProgress, Mode=OneWay}"
+                                                       FontWeight="SemiBold"
                                                        FontSize="12" />
                                             <TextBlock Text="•" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
-                                            <TextBlock Text="{x:Bind FormattedProgressDetail, Mode=OneWay}" 
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" 
+                                            <TextBlock Text="{x:Bind FormattedProgressDetail, Mode=OneWay}"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       TextTrimming="CharacterEllipsis"
                                                        FontSize="12" />
                                         </StackPanel>
 
                                         <!-- Speeds, ETA, Peers -->
-                                        <StackPanel Orientation="Horizontal" Spacing="12" Grid.Column="2">
-                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <StackPanel Orientation="Horizontal" Spacing="14" Grid.Column="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="4" ToolTipService.ToolTip="Download speed">
                                                 <FontIcon Glyph="&#xE896;" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                                 <TextBlock Text="{x:Bind FormattedDownloadSpeed, Mode=OneWay}" FontSize="12" />
                                             </StackPanel>
 
-                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <StackPanel Orientation="Horizontal" Spacing="4" ToolTipService.ToolTip="Upload speed">
                                                 <FontIcon Glyph="&#xE898;" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                                 <TextBlock Text="{x:Bind FormattedUploadSpeed, Mode=OneWay}" FontSize="12" />
                                             </StackPanel>
 
-                                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                                <TextBlock Text="ETA:" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
+                                            <StackPanel Orientation="Horizontal" Spacing="4" ToolTipService.ToolTip="Time left">
+                                                <FontIcon Glyph="&#xE916;" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                                 <TextBlock Text="{x:Bind EtaText, Mode=OneWay}" FontSize="12" />
                                             </StackPanel>
 
-                                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                                <TextBlock Text="Peers:" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
+                                            <StackPanel Orientation="Horizontal" Spacing="4" ToolTipService.ToolTip="Connected peers">
+                                                <FontIcon Glyph="&#xE716;" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                                 <TextBlock Text="{x:Bind PeersText, Mode=OneWay}" FontSize="12" />
                                             </StackPanel>
                                         </StackPanel>
@@ -308,52 +320,65 @@
                     </ListView.ItemTemplate>
                 </ListView>
 
-                <!-- Separator between list and details -->
-                <Border Grid.Row="1" Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
-
                 <!-- Details Panel -->
-                <Border x:Name="DetailsPanel" Grid.Row="2" Visibility="Collapsed" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                <Border x:Name="DetailsPanel" Grid.Row="1" Visibility="Collapsed" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
                     <Grid RowSpacing="6" Padding="12,8">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <SelectorBar x:Name="DetailsSelectorBar" SelectionChanged="DetailsSelectorBar_SelectionChanged" HorizontalAlignment="Left">
-                            <SelectorBarItem x:Name="FilesTabItem" Text="Files" />
-                            <SelectorBarItem x:Name="GeneralTabItem" Text="General Info" />
-                        </SelectorBar>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <SelectorBar x:Name="DetailsSelectorBar" SelectionChanged="DetailsSelectorBar_SelectionChanged" HorizontalAlignment="Left">
+                                <SelectorBarItem x:Name="FilesTabItem" Text="Files" />
+                                <SelectorBarItem x:Name="GeneralTabItem" Text="General" />
+                            </SelectorBar>
+                            <Button x:Name="CloseDetailsButton" Grid.Column="1" Click="CloseDetailsButton_Click" VerticalAlignment="Center"
+                                    Background="Transparent" BorderThickness="0" Padding="8"
+                                    ToolTipService.ToolTip="Hide details (Esc)" AutomationProperties.Name="Hide details">
+                                <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                            </Button>
+                        </Grid>
 
                         <Grid Grid.Row="1">
                             <!-- Files Tab Content -->
-                            <ListView x:Name="FilesListView" SelectionMode="None" Visibility="Visible" Padding="4">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="models:TorrentFileItem">
-                                        <Grid ColumnSpacing="16" Margin="0,3">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="100" />
-                                                <ColumnDefinition Width="140" />
-                                                <ColumnDefinition Width="60" />
-                                            </Grid.ColumnDefinitions>
-                                            <CheckBox IsChecked="{x:Bind IsIncluded, Mode=OneWay}" Click="FileIncluded_Click" MinWidth="0" Padding="0"
-                                                      VerticalAlignment="Center" ToolTipService.ToolTip="Download this file"
-                                                      AutomationProperties.Name="{x:Bind Path}" Grid.Column="0" />
-                                            <TextBlock Text="{x:Bind Path}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Grid.Column="1" ToolTipService.ToolTip="{x:Bind Path}" />
-                                            <TextBlock Text="{x:Bind FormattedLength}" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Column="2" />
-                                            <ProgressBar Value="{x:Bind Progress, Mode=OneWay}" Maximum="100" Height="4" VerticalAlignment="Center" Grid.Column="3" />
-                                            <TextBlock Text="{x:Bind FormattedProgress, Mode=OneWay}" VerticalAlignment="Center" HorizontalAlignment="Right" FontSize="11" Grid.Column="4" />
-                                        </Grid>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
+                            <Grid x:Name="FilesTab">
+                                <ListView x:Name="FilesListView" SelectionMode="None" Padding="4" AutomationProperties.Name="Files">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="models:TorrentFileItem">
+                                            <Grid ColumnSpacing="16" Margin="0,3">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="80" />
+                                                    <ColumnDefinition Width="120" />
+                                                    <ColumnDefinition Width="52" />
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox IsChecked="{x:Bind IsIncluded, Mode=OneWay}" Click="FileIncluded_Click" MinWidth="0" Padding="0"
+                                                          VerticalAlignment="Center" ToolTipService.ToolTip="Download this file"
+                                                          AutomationProperties.Name="{x:Bind Path}" Grid.Column="0" />
+                                                <TextBlock Text="{x:Bind Path}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Grid.Column="1" ToolTipService.ToolTip="{x:Bind Path}" />
+                                                <TextBlock Text="{x:Bind FormattedLength}" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Column="2" />
+                                                <ProgressBar Value="{x:Bind Progress, Mode=OneWay}" Maximum="100" Height="4" VerticalAlignment="Center" Grid.Column="3" />
+                                                <TextBlock Text="{x:Bind FormattedProgress, Mode=OneWay}" VerticalAlignment="Center" HorizontalAlignment="Right" FontSize="11" Grid.Column="4" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <TextBlock x:Name="FilesEmptyText" Visibility="Collapsed" Margin="12,8"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
+                                           Text="The file list appears once MinTorrent has fetched this torrent's info from peers." />
+                            </Grid>
 
                             <!-- General Info Tab Content -->
                             <ScrollViewer x:Name="GeneralInfoPanel" Visibility="Collapsed" Padding="12,6">
-                                <Grid ColumnSpacing="16" RowSpacing="8">
+                                <Grid ColumnSpacing="16" RowSpacing="6">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="120" />
+                                        <ColumnDefinition Width="Auto" MinWidth="100" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
@@ -362,22 +387,30 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
 
-                                    <TextBlock Text="Status:" FontWeight="SemiBold" Grid.Row="4" Grid.Column="0" />
-                                    <TextBlock x:Name="DetailStatusText" IsTextSelectionEnabled="True" TextWrapping="Wrap" Grid.Row="4" Grid.Column="1" />
+                                    <TextBlock Text="Status" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Row="0" />
+                                    <TextBlock x:Name="DetailStatusText" IsTextSelectionEnabled="True" TextWrapping="Wrap" Grid.Row="0" Grid.Column="1" />
 
-                                    <TextBlock Text="Save Path:" FontWeight="SemiBold" Grid.Row="0" Grid.Column="0" />
-                                    <TextBlock x:Name="DetailSavePathText" IsTextSelectionEnabled="True" Grid.Row="0" Grid.Column="1" />
+                                    <TextBlock Text="Size" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Row="1" />
+                                    <TextBlock x:Name="DetailSizeText" Grid.Row="1" Grid.Column="1" />
 
-                                    <TextBlock Text="Info Hash:" FontWeight="SemiBold" Grid.Row="1" Grid.Column="0" />
-                                    <TextBlock x:Name="DetailHashText" IsTextSelectionEnabled="True" Grid.Row="1" Grid.Column="1" />
+                                    <TextBlock Text="Transferred" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Row="2" />
+                                    <TextBlock x:Name="DetailTransferText" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" />
 
-                                    <TextBlock Text="Piece Size:" FontWeight="SemiBold" Grid.Row="2" Grid.Column="0" />
-                                    <TextBlock x:Name="DetailPieceSizeText" Grid.Row="2" Grid.Column="1" />
+                                    <TextBlock Text="Save folder" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Row="3" />
+                                    <TextBlock x:Name="DetailSavePathText" IsTextSelectionEnabled="True" TextWrapping="Wrap" Grid.Row="3" Grid.Column="1" />
 
-                                    <TextBlock Text="Pieces:" FontWeight="SemiBold" Grid.Row="3" Grid.Column="0" />
-                                    <TextBlock x:Name="DetailPiecesCountText" Grid.Row="3" Grid.Column="1" />
+                                    <TextBlock Text="Info hash" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Row="4" />
+                                    <TextBlock x:Name="DetailHashText" IsTextSelectionEnabled="True" TextWrapping="Wrap" FontFamily="Consolas" Grid.Row="4" Grid.Column="1" />
+
+                                    <TextBlock Text="Pieces" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Row="5" />
+                                    <TextBlock x:Name="DetailPiecesText" Grid.Row="5" Grid.Column="1" />
+
+                                    <TextBlock Text="Privacy" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Grid.Row="6" />
+                                    <TextBlock x:Name="DetailPrivateText" Grid.Row="6" Grid.Column="1" TextWrapping="Wrap" />
                                 </Grid>
                             </ScrollViewer>
                         </Grid>
@@ -387,15 +420,25 @@
 
             <!-- Speed check page, shown in place of the torrent list -->
             <views:OptimizerView x:Name="Optimizer" Visibility="Collapsed" />
+
+            <!-- Shown while something is dragged over the window -->
+            <Grid x:Name="DropOverlay" Visibility="Collapsed" IsHitTestVisible="False" Margin="12"
+                  Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" Opacity="0.92" CornerRadius="8">
+                <Rectangle Stroke="{ThemeResource AccentFillColorDefaultBrush}" StrokeThickness="2" StrokeDashArray="4,3" RadiusX="8" RadiusY="8" />
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12">
+                    <FontIcon Glyph="&#xE896;" FontSize="40" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    <TextBlock Text="Drop to add" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
+                </StackPanel>
+            </Grid>
         </Grid>
 
         <!-- Bottom Status Bar -->
-        <Border Grid.Row="4" 
-                Background="{ThemeResource LayerFillColorDefaultBrush}" 
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" 
-                BorderThickness="0,1,0,0" 
+        <Border Grid.Row="4"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
                 Padding="16,0">
-            <Grid VerticalAlignment="Center">
+            <Grid VerticalAlignment="Center" ColumnSpacing="16">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -404,22 +447,27 @@
 
                 <!-- Left: Global Speeds -->
                 <StackPanel Orientation="Horizontal" Spacing="16" Grid.Column="0" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" ToolTipService.ToolTip="Total download speed">
                         <FontIcon Glyph="&#xE896;" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                        <TextBlock x:Name="GlobalDownloadSpeedText" Text="↓ 0 B/s" FontSize="12" FontWeight="Medium" />
+                        <TextBlock x:Name="GlobalDownloadSpeedText" Text="0 B/s" FontSize="12" FontWeight="Medium" />
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" ToolTipService.ToolTip="Total upload speed">
                         <FontIcon Glyph="&#xE898;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock x:Name="GlobalUploadSpeedText" Text="↑ 0 B/s" FontSize="12" FontWeight="Medium" />
+                        <TextBlock x:Name="GlobalUploadSpeedText" Text="0 B/s" FontSize="12" FontWeight="Medium" />
                     </StackPanel>
                 </StackPanel>
 
+                <!-- Middle: short-lived feedback ("Copied", "Added", ...) -->
+                <TextBlock x:Name="StatusMessageText" Grid.Column="1" FontSize="12" VerticalAlignment="Center"
+                           HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.LiveSetting="Polite" />
+
                 <!-- Right: Active Counts & DHT -->
                 <StackPanel Orientation="Horizontal" Spacing="16" Grid.Column="2" VerticalAlignment="Center">
-                    <TextBlock x:Name="ActiveTorrentsCountText" Text="0 torrents" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock x:Name="ActiveTorrentsCountText" Text="" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Text="•" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
-                    <TextBlock x:Name="DhtStatusText" Text="DHT" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock x:Name="DhtStatusText" Text="Starting…" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
             </Grid>
         </Border>

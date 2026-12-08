@@ -23,8 +23,12 @@ public sealed class OptimizationCheck
     /// <summary>Applies the fix; null when it needs the user (router, cable, hardware).</summary>
     public Func<Task<string?>>? Fix { get; init; }
     public bool NeedsAdmin { get; init; }
+    /// <summary>The fix is the speed test, which the page runs itself (it needs the page's progress display).</summary>
+    public bool RunsSpeedTest { get; init; }
 
     public bool CanFix => Fix != null && Status is CheckStatus.Warning or CheckStatus.Problem;
+    /// <summary>Something MinTorrent can do about it, from this page.</summary>
+    public bool Actionable => CanFix || (RunsSpeedTest && Status is CheckStatus.Warning or CheckStatus.Problem);
 }
 
 /// <summary>The settings that give the highest throughput for one particular PC and internet line.</summary>
@@ -134,6 +138,7 @@ public static class OptimizerService
                 Finding = "Not measured yet",
                 Advice = "Run the speed test so the upload limit and connection counts can be sized to your line. " +
                          "Until then, settings assume 100/20 Mbps.",
+                RunsSpeedTest = true,
             });
 
         if (env.Adapter is { } nic)
@@ -216,7 +221,7 @@ public static class OptimizerService
                 NeedsAdmin = true,
                 Fix = async () => await SystemProbe.AllowThroughFirewallAsync(Environment.ProcessPath ?? "")
                     ? "Allowed MinTorrent through Windows Firewall"
-                    : "Firewall change skipped: admin prompt was declined",
+                    : throw new InvalidOperationException("Windows Firewall wasn't changed: the admin prompt was declined or the rule couldn't be added."),
             },
         });
 
@@ -488,11 +493,14 @@ public static class OptimizerService
     private static string FormatMbps(double mbps) =>
         mbps <= 0 ? "unknown" : mbps >= 1000 ? $"{mbps / 1000:0.#} Gbps" : $"{mbps:0} Mbps";
 
+    // While FixAllAsync runs, each fix only changes the settings; the engine is updated once at the end.
+    private static bool _batching;
+
     private static async Task<string?> SaveAndApplyAsync(string done)
     {
         SettingsService.Instance.Current.Sanitize();
         SettingsService.Instance.Save();
-        await TorrentEngineService.Instance.ApplySettingsAsync();
+        if (!_batching) await TorrentEngineService.Instance.ApplySettingsAsync();
         return done;
     }
 
@@ -520,19 +528,29 @@ public static class OptimizerService
     public static async Task<List<string>> FixAllAsync(EnvironmentSnapshot env, bool includeAdminFixes)
     {
         var done = new List<string>();
-        foreach (var check in Evaluate(env).Where(c => c.CanFix && (includeAdminFixes || !c.NeedsAdmin)))
+        _batching = true;
+        try
         {
-            try
+            foreach (var check in Evaluate(env).Where(c => c.CanFix && (includeAdminFixes || !c.NeedsAdmin)))
             {
-                if (await check.Fix!() is { } msg) done.Add(msg);
+                try
+                {
+                    if (await check.Fix!() is { } msg) done.Add(msg);
+                }
+                catch (Exception ex)
+                {
+                    done.Add($"{check.Title}: failed ({ex.Message})");
+                }
             }
-            catch (Exception ex)
-            {
-                done.Add($"{check.Title}: failed ({ex.Message})");
-            }
+        }
+        finally
+        {
+            _batching = false;
         }
         SettingsService.Instance.Current.LastOptimizedUtc = DateTime.UtcNow;
         SettingsService.Instance.Save();
+        await TorrentEngineService.Instance.ApplySettingsAsync();
+        if (done.Count == 0) done.Add("Everything MinTorrent can change was already optimal");
         return done;
     }
 }

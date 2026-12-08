@@ -44,10 +44,15 @@ public class TorrentEngineService
     {
         get
         {
-            if (_engine == null) return "Engine offline";
+            if (_engine == null) return _isInitialized ? "Engine offline" : "Starting…";
             if (!SettingsService.Instance.Current.EnableDht) return "DHT off";
             var dht = _engine.Dht;
-            return $"DHT {dht.State} ({dht.NodeCount} nodes)";
+            return dht.State switch
+            {
+                MonoTorrent.Dht.DhtState.Ready => $"DHT: {dht.NodeCount} nodes",
+                MonoTorrent.Dht.DhtState.Initialising => "DHT: connecting…",
+                _ => $"DHT: {dht.State.ToString().ToLowerInvariant()}",
+            };
         }
     }
 
@@ -153,6 +158,10 @@ public class TorrentEngineService
 
     public async Task<TorrentItemViewModel> AddMagnetAsync(string magnetUri, string? saveDir = null)
     {
+        var magnet = MagnetLink.Parse(magnetUri);
+        if (FindExisting(magnet.InfoHashes) is { } existing)
+            throw new DuplicateTorrentException(existing);
+
         var dir = ResolveSaveDir(saveDir);
         var vm = await AddMagnetInternalAsync(magnetUri, dir);
         vm.WantsToRun = true;
@@ -167,6 +176,9 @@ public class TorrentEngineService
 
         // Keep our own copy so the torrent survives the user deleting/moving the original file.
         var torrent = await Torrent.LoadAsync(filePath);
+        if (FindExisting(torrent.InfoHashes) is { } existing)
+            throw new DuplicateTorrentException(existing);
+
         var storedPath = Path.Combine(_torrentsDirectory, torrent.InfoHashes.V1OrV2.ToHex() + ".torrent");
         if (!string.Equals(Path.GetFullPath(filePath), storedPath, StringComparison.OrdinalIgnoreCase))
             File.Copy(filePath, storedPath, overwrite: true);
@@ -236,6 +248,27 @@ public class TorrentEngineService
         return vm;
     }
 
+    /// <summary>Where the torrent's data is on disk: the file for a single-file torrent, else its folder. Null if not there yet.</summary>
+    public static string? GetContentPath(TorrentItemViewModel vm)
+    {
+        try
+        {
+            var m = vm.Manager;
+            if (!m.HasMetadata || m.Files.Count == 0) return null;
+            if (m.Files.Count == 1)
+            {
+                var f = m.Files[0];
+                return File.Exists(f.FullPath) ? f.FullPath
+                    : File.Exists(f.DownloadIncompleteFullPath) ? f.DownloadIncompleteFullPath : null;
+            }
+            return Directory.Exists(m.ContainingDirectory) ? m.ContainingDirectory : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private TorrentItemViewModel? FindExisting(InfoHashes hashes)
     {
         var hex = hashes.V1OrV2.ToHex();
@@ -283,6 +316,10 @@ public class TorrentEngineService
     {
         item.WantsToRun = true;
         item.ForceStart = force;
+        item.SlowSince = null;
+        // A torrent in the Error state can't be started directly: stopping it clears the error first.
+        if (item.Manager.State == TorrentState.Error)
+            await item.Manager.StopAsync(StopTimeout);
         SaveState();
         await TickAsync();
     }
@@ -292,9 +329,10 @@ public class TorrentEngineService
         item.WantsToRun = false;
         item.ForceStart = false;
         item.IsQueued = false;
-        if (item.Manager.State is TorrentState.Downloading or TorrentState.Seeding or TorrentState.Metadata)
-            await item.Manager.PauseAsync();
-        else if (item.Manager.State is TorrentState.Hashing or TorrentState.Starting)
+        // Stop rather than MonoTorrent's Pause: a paused torrent keeps its peer connections (using up the
+        // connection limit) and comes back as Stopped after a restart anyway. The UI calls a stopped torrent
+        // the user doesn't want running "Paused".
+        if (item.Manager.State is not (TorrentState.Stopped or TorrentState.Stopping or TorrentState.Error))
             await item.Manager.StopAsync(StopTimeout);
         await RunOnUiAsync(item.UpdateState);
         SaveState();
@@ -426,7 +464,7 @@ public class TorrentEngineService
             else
             {
                 vm.IsQueued = true;
-                if (running) await TryAsync(() => vm.Manager.StopAsync(StopTimeout));
+                if (running || state == TorrentState.Paused) await TryAsync(() => vm.Manager.StopAsync(StopTimeout));
             }
         }
     }
@@ -466,8 +504,10 @@ public class TorrentEngineService
         {
             await vm.Manager.UpdateSettingsAsync(BuildTorrentSettings(settings, vm.Manager.Settings));
             bool isPrivate = vm.Manager.Torrent?.IsPrivate == true;
-            if (settings.AddPublicTrackers && vm.AddedTrackers.Count == 0 && !isPrivate)
-                await AddPublicTrackersAsync(vm);
+            if (settings.AddPublicTrackers && !isPrivate)
+                await AddPublicTrackersAsync(vm); // only adds the ones it doesn't have yet, so a refreshed list reaches it
+            else if (!settings.AddPublicTrackers && vm.AddedTrackers.Count > 0)
+                await RemoveAddedTrackersAsync(vm);
         }
         await TickAsync();
     }
@@ -549,4 +589,11 @@ public class TorrentEngineService
         }
         return tcs.Task;
     }
+}
+
+/// <summary>Thrown when the user adds a torrent that is already in the list.</summary>
+public sealed class DuplicateTorrentException(TorrentItemViewModel existing)
+    : InvalidOperationException($"'{existing.Name}' is already in your list.")
+{
+    public TorrentItemViewModel Existing { get; } = existing;
 }

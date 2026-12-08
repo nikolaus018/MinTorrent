@@ -7,7 +7,11 @@ $targetExe = Join-Path $installDir "MinTorrent.exe"
 # 0. Make sure it isn't running, wipe the old program files (leftover runtime DLLs from a previous
 #    build confuse the .NET host), then publish a self-contained build so no .NET install is needed.
 #    User data lives in %LOCALAPPDATA%\MinTorrent, not here, so it is untouched.
-Get-Process MinTorrent -ErrorAction SilentlyContinue | Stop-Process -Force
+#    Close it the normal way first, so it saves fast-resume data; force only if it doesn't exit.
+foreach ($p in @(Get-Process MinTorrent -ErrorAction SilentlyContinue)) {
+    [void]$p.CloseMainWindow()
+    if (-not $p.WaitForExit(15000)) { $p | Stop-Process -Force }
+}
 Start-Sleep -Milliseconds 500
 if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
 dotnet publish "$PSScriptRoot\MinTorrent.csproj" -c Release --self-contained true -o $installDir
@@ -19,13 +23,17 @@ function New-Shortcut($path) {
     $s = $wsh.CreateShortcut($path)
     $s.TargetPath = $targetExe
     $s.WorkingDirectory = $installDir
-    $s.Description = "Minimalistic WinUI 3 Torrent Client"
+    $s.IconLocation = "$targetExe,0"
+    $s.Description = "Minimal torrent client: download torrents and magnet links"
     $s.Save()
     Write-Host "Created shortcut: $path"
 }
 
-# 1. Start Menu and Desktop shortcuts
-New-Shortcut (Join-Path ([Environment]::GetFolderPath('Programs')) "MinTorrent.lnk")
+# 1. Start Menu and Desktop shortcuts. Start search matches the start of each word in the name, so
+#    "MinTorrent" alone isn't found by typing "torrent"; the Start Menu entry says it in its own word.
+$programs = [Environment]::GetFolderPath('Programs')
+Remove-Item (Join-Path $programs "MinTorrent.lnk") -ErrorAction SilentlyContinue
+New-Shortcut (Join-Path $programs "MinTorrent - Torrent client.lnk")
 New-Shortcut (Join-Path ([Environment]::GetFolderPath('Desktop')) "MinTorrent.lnk")
 
 # 2. Add to User PATH if not already present
@@ -36,5 +44,14 @@ if (($userPath -split ';') -notcontains $installDir) {
 } else {
     Write-Host "MinTorrent already in User PATH"
 }
+
+# 3. Open magnet links and .torrent files with MinTorrent (current user only; a default the user picked
+#    in Settings > Default apps still wins, and MinTorrent is offered there).
+$reg = Start-Process -FilePath $targetExe -ArgumentList '--register' -Wait -PassThru
+if ($reg.ExitCode -eq 0) { Write-Host "Magnet links and .torrent files now open in MinTorrent" }
+else { Write-Warning "Couldn't register for magnet links (see %LOCALAPPDATA%\MinTorrent\crash.log)" }
+
+# 4. Refresh Explorer's icon cache so shortcuts show the new icon right away.
+Start-Process -FilePath "$env:SystemRoot\System32\ie4uinit.exe" -ArgumentList '-show' -ErrorAction SilentlyContinue
 
 Write-Host "Installed to $installDir"

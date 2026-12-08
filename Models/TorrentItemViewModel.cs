@@ -81,7 +81,8 @@ public class TorrentItemViewModel : INotifyPropertyChanged
         get => _progress;
         set
         {
-            if (Math.Abs(_progress - value) > 0.05)
+            // Small steps are skipped to save redraws, but reaching 0 or 100 always shows.
+            if (Math.Abs(_progress - value) > 0.05 || (value != _progress && (value >= 100 || value <= 0)))
             {
                 _progress = value;
                 OnPropertyChanged();
@@ -273,7 +274,7 @@ public class TorrentItemViewModel : INotifyPropertyChanged
 
         int connectedPeers = Manager.OpenConnections;
         int seeds = Manager.Peers.Seeds;
-        PeersText = $"{connectedPeers} peers ({seeds} seeds)";
+        PeersText = $"{connectedPeers} ({seeds} seed{(seeds == 1 ? "" : "s")})";
 
         EtaText = "—";
         if (downRate > 0 && totalBytes > 0 && prog < 100)
@@ -292,7 +293,9 @@ public class TorrentItemViewModel : INotifyPropertyChanged
             TorrentState.Downloading => "Downloading",
             TorrentState.Seeding => "Seeding",
             TorrentState.Paused => "Paused",
-            TorrentState.Stopped => "Stopped",
+            // Pausing stops the torrent, so "stopped and not wanted" is what the user knows as paused.
+            TorrentState.Stopped when !WantsToRun => "Paused",
+            TorrentState.Stopped => "Starting",
             TorrentState.Starting => "Starting",
             TorrentState.Stopping => "Stopping",
             TorrentState.Hashing => "Checking",
@@ -306,17 +309,22 @@ public class TorrentItemViewModel : INotifyPropertyChanged
         if (StateText != _lastBrushKey)
         {
             _lastBrushKey = StateText;
-            StatusBrush = new SolidColorBrush(queued ? Color.FromArgb(255, 92, 92, 140) : state switch
+            StatusBrush = new SolidColorBrush(StateText switch
             {
-                TorrentState.Downloading => Color.FromArgb(255, 16, 124, 65),  // Green
-                TorrentState.Seeding => Color.FromArgb(255, 0, 99, 177),       // Blue
-                TorrentState.Paused => Color.FromArgb(255, 176, 70, 14),       // Orange
-                TorrentState.Metadata => Color.FromArgb(255, 136, 23, 152),    // Purple
-                TorrentState.Hashing => Color.FromArgb(255, 0, 110, 140),      // Teal
-                TorrentState.Error => Color.FromArgb(255, 196, 43, 28),        // Red
-                _ => Color.FromArgb(255, 96, 96, 96)                           // Gray
+                "Queued" => Color.FromArgb(255, 92, 92, 140),                 // Indigo
+                "Downloading" or "Done" => Color.FromArgb(255, 16, 124, 65),  // Green
+                "Seeding" => Color.FromArgb(255, 0, 99, 177),                 // Blue
+                "Paused" => Color.FromArgb(255, 176, 70, 14),                 // Orange
+                "Fetching info" => Color.FromArgb(255, 136, 23, 152),         // Purple
+                "Checking" => Color.FromArgb(255, 0, 110, 140),               // Teal
+                "Error" => Color.FromArgb(255, 196, 43, 28),                  // Red
+                _ => Color.FromArgb(255, 96, 96, 96)                          // Gray
             });
         }
+
+        // The error goes where the eye already is, instead of only into the details panel.
+        if (state == TorrentState.Error)
+            FormattedProgressDetail = $"Error: {ErrorText}";
 
         IsDownloadingOrSeeding = state == TorrentState.Downloading || state == TorrentState.Seeding;
 
@@ -344,6 +352,9 @@ public class TorrentItemViewModel : INotifyPropertyChanged
             }
         }
     }
+
+    /// <summary>What screen readers announce for the list row.</summary>
+    public override string ToString() => $"{Name}, {StateText}, {FormattedProgress}";
 
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)

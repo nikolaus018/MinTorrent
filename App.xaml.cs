@@ -1,12 +1,16 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Microsoft.UI.Xaml;
+using Microsoft.Windows.AppLifecycle;
+using MinTorrent.Services;
 
 namespace MinTorrent;
 
 public partial class App : Application
 {
-    private Window? m_window;
+    private MainWindow? m_window;
 
     public App()
     {
@@ -20,11 +24,45 @@ public partial class App : Application
         {
             m_window = new MainWindow();
             m_window.Activate();
+
+            // Opened by double-clicking a .torrent file or clicking a magnet link.
+            var items = Program.ExtractItems(Environment.GetCommandLineArgs().Skip(1));
+            if (items.Count > 0) m_window.OpenExternal(items);
+
+            // A later launch (another link or file) is redirected here by Program.Main.
+            AppInstance.GetCurrent().Activated += (_, e) =>
+            {
+                var forwarded = ItemsFrom(e);
+                m_window.DispatcherQueue.TryEnqueue(() =>
+                {
+                    m_window.BringToFront();
+                    if (forwarded.Count > 0) m_window.OpenExternal(forwarded);
+                });
+            };
+
+            FileAssociationService.RefreshIfRegistered();
         }
         catch (Exception ex)
         {
             LogCrash(ex);
             throw;
+        }
+    }
+
+    private static List<string> ItemsFrom(AppActivationArguments e)
+    {
+        try
+        {
+            return e.Data switch
+            {
+                Windows.ApplicationModel.Activation.IProtocolActivatedEventArgs p => Program.ExtractItems(new[] { p.Uri.OriginalString }),
+                Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs l => Program.ExtractItems(Program.SplitCommandLine(l.Arguments)),
+                _ => new List<string>(),
+            };
+        }
+        catch
+        {
+            return new List<string>();
         }
     }
 

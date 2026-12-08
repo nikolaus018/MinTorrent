@@ -14,12 +14,39 @@ public sealed partial class AddMagnetDialogContent : UserControl
     public string MagnetUri => MagnetTextBox.Text.Trim();
     public string SavePath => SavePathTextBox.Text.Trim();
 
-    public AddMagnetDialogContent(Window parentWindow)
+    public AddMagnetDialogContent(Window parentWindow, string? magnet = null)
     {
         InitializeComponent();
         _parentWindow = parentWindow;
         SavePathTextBox.Text = SettingsService.Instance.Current.DefaultDownloadPath;
+        if (!string.IsNullOrWhiteSpace(magnet)) MagnetTextBox.Text = magnet;
+        Loaded += OnLoaded;
     }
+
+    // Most people copy the link first, so offer it straight away.
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var data = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+            if (data.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+            {
+                var text = (await data.GetTextAsync()).Trim();
+                if (string.IsNullOrEmpty(MagnetTextBox.Text) && text.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
+                {
+                    MagnetTextBox.Text = text;
+                    MagnetTextBox.SelectAll();
+                }
+            }
+        }
+        catch
+        {
+            // Clipboard busy or unavailable: the user can paste by hand.
+        }
+        MagnetTextBox.Focus(FocusState.Programmatic);
+    }
+
+    private void MagnetTextBox_TextChanged(object sender, TextChangedEventArgs e) => ErrorInfoBar.IsOpen = false;
 
     private async void BrowseButton_Click(object sender, RoutedEventArgs e)
     {
