@@ -74,6 +74,9 @@ public class SettingsService
 
     private readonly object _saveLock = new();
 
+    /// <summary>Why the last save failed, or null if it worked.</summary>
+    public string? LastSaveError { get; private set; }
+
     public void Save()
     {
         try
@@ -99,7 +102,11 @@ public class SettingsService
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Saving settings failed: {ex.Message}");
+            // Never silent: a failing save loses the torrent list and every setting on the next start.
+            LastSaveError = ex.Message;
+            App.LogCrash(new InvalidOperationException($"Saving {_settingsFilePath} failed", ex));
+            return;
         }
+        LastSaveError = null;
     }
 }

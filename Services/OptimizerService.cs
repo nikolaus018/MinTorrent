@@ -551,6 +551,8 @@ public static class OptimizerService
         SettingsService.Instance.Save();
         await TorrentEngineService.Instance.ApplySettingsAsync();
         if (done.Count == 0) done.Add("Everything MinTorrent can change was already optimal");
+        if (SettingsService.Instance.LastSaveError is { } err)
+            done.Add($"These settings work now but couldn't be saved, so they'll be lost when MinTorrent restarts ({err}). Details in %LOCALAPPDATA%\\MinTorrent\\crash.log");
         return done;
     }
 }

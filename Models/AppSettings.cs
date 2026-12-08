@@ -41,14 +41,20 @@ public class AppSettings
     public bool EnableUpnp { get; set; } = true;
     public bool EnableLocalPeerDiscovery { get; set; } = true;
 
-    // ---- Speed tuning (defaults are MonoTorrent's own, so an untuned install behaves as before) ----
-    public int MaxConnections { get; set; } = 150;
-    public int MaxHalfOpenConnections { get; set; } = 8;
-    public int MaxConnectionsPerTorrent { get; set; } = 60;
+    /// <summary>Format of this file. Missing in files from before version 2, which had MonoTorrent's stock tuning.</summary>
+    public int SettingsVersion { get; set; }
+    public const int CurrentVersion = 2;
+
+    // ---- Speed tuning ----
+    // Sized for a typical 100+ Mbps line, so a fast download doesn't need the Speed check first.
+    // (MonoTorrent's own defaults, 150 / 8 / 60 / 5 MB, top out far below a modern connection.)
+    public int MaxConnections { get; set; } = 500;
+    public int MaxHalfOpenConnections { get; set; } = 50;
+    public int MaxConnectionsPerTorrent { get; set; } = 200;
     public int UploadSlotsPerTorrent { get; set; } = 8;
-    public int DiskCacheMb { get; set; } = 5;
+    public int DiskCacheMb { get; set; } = 64;
     public bool CacheReads { get; set; } = false;
-    public int MaxOpenFiles { get; set; } = 196;
+    public int MaxOpenFiles { get; set; } = 512;
     public EncryptionPreference Encryption { get; set; } = EncryptionPreference.PreferEncrypted;
     public bool EnablePeerExchange { get; set; } = true;
 
@@ -78,6 +84,17 @@ public class AppSettings
     /// <summary>Clamps every value into a range MonoTorrent accepts, so a bad settings.json can't stop the engine from starting.</summary>
     public void Sanitize()
     {
+        if (SettingsVersion < 2)
+        {
+            // Values still at the old stock defaults were never chosen by the user: move them up.
+            if (MaxConnections == 150) MaxConnections = 500;
+            if (MaxHalfOpenConnections == 8) MaxHalfOpenConnections = 50;
+            if (MaxConnectionsPerTorrent == 60) MaxConnectionsPerTorrent = 200;
+            if (DiskCacheMb == 5) DiskCacheMb = 64;
+            if (MaxOpenFiles == 196) MaxOpenFiles = 512;
+            SettingsVersion = CurrentVersion;
+        }
+
         MaxDownloadSpeedKb = Math.Clamp(MaxDownloadSpeedKb, 0, MaxRateKb);
         MaxUploadSpeedKb = Math.Clamp(MaxUploadSpeedKb, 0, MaxRateKb);
         if (ListenPort is < 1 or > 65535) ListenPort = 55123;
